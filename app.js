@@ -1,29 +1,46 @@
 /**
- * InternFlow — Core Application Logic (Concise & Clean)
+ * STDinternship — Core Application Logic (Supabase-backed)
  */
-const KEYS = { users: 'internflow_users', session: 'internflow_session', logs: 'internflow_logs', reports: 'internflow_reports', departments: 'internflow_departments', theme: 'internflow_theme' };
 const ROLE = { student: 'นักเรียน / ผู้ฝึกงาน', teacher: 'อาจารย์นิเทศก์', admin: 'ผู้ดูแลระบบ' };
-const DEFAULT_DEPARTMENTS = ['เทคโนโลยีธุรกิจดิจิทัล', 'คอมพิวเตอร์กราฟิก', 'การโรงแรม', 'การบัญชี', 'การตลาด', 'การเลขานุการ', 'สามัญสัมพันธ์', 'ภาษาต่างประเทศ'];
+const THEME_KEY = 'internflow_theme';
+const BUCKET = 'internship-files';
+const TARGET_HOURS = 320;
+
+const cfg = window.STD_SUPABASE_CONFIG || {};
+const db = window.supabase.createClient(cfg.url, cfg.publishableKey, {
+  auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
+});
+
+// Local state mirrored from Supabase
+const state = {
+  authUser: null,
+  profile: null,
+  profiles: [],
+  logs: [],
+  reports: [],
+  departments: []
+};
 
 // Utility Helpers
 const $ = (s, p = document) => p.querySelector(s);
 const $$ = (s, p = document) => [...p.querySelectorAll(s)];
-const read = (k, fb = []) => { try { return JSON.parse(localStorage.getItem(k)) ?? fb; } catch { return fb; } };
-const save = (k, v) => localStorage.setItem(k, JSON.stringify(v));
-const departments = () => read(KEYS.departments, DEFAULT_DEPARTMENTS);
 const uid = () => crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 const esc = s => { const d = document.createElement('div'); d.textContent = s ?? ''; return d.innerHTML; };
 const formatDate = d => d ? new Intl.DateTimeFormat('th-TH', { dateStyle: 'medium' }).format(new Date(`${d}T00:00:00`)) : '';
 const safeUrl = u => { try { const r = String(u || '').trim(); return r ? new URL(/^https?:\/\//i.test(r) ? r : `https://${r}`).href : ''; } catch { return ''; } };
 const today = () => new Date().toISOString().slice(0, 10);
-const currentUser = () => read(KEYS.users).find(u => u.id === read(KEYS.session, null)) || null;
+const localISO = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const sumHours = ls => ls.reduce((s, l) => s + (Number(l.hours) || 8), 0);
+const currentUser = () => state.profile;
+const departments = () => state.departments;
+const userFor = id => state.profiles.find(u => u.id === id);
 
 // Toast & Theme
 let toastTimer;
-function toast(msg) {
+function toast(msg, ms = 3200) {
   const el = $('#toast');
   el.textContent = msg; el.classList.add('show');
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 3000);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), ms);
 }
 
 const SVG_ATTR = 'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
@@ -32,12 +49,87 @@ const ICON_MOON = `<svg ${SVG_ATTR}><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0
 
 function setTheme(theme) {
   document.body.classList.toggle('light', theme === 'light');
-  localStorage.setItem(KEYS.theme, theme);
+  localStorage.setItem(THEME_KEY, theme);
   const icon = theme === 'light' ? ICON_MOON : ICON_SUN;
   ['#theme-toggle', '#auth-theme-toggle'].forEach(sel => { const b = $(sel); if (b) { b.innerHTML = icon; b.setAttribute('aria-pressed', String(theme === 'light')); } });
 }
 
-const initials = name => name.trim().split(/\s+/).slice(0, 2).map(v => v[0]).join('').toUpperCase() || '?';
+const initials = name => (name || '').trim().split(/\s+/).slice(0, 2).map(v => v[0]).join('').toUpperCase() || '?';
+
+// Data mapping (DB snake_case -> app camelCase)
+function mapProfile(p) {
+  return {
+    id: p.id, email: p.email || '', name: p.name || '', department: p.department || '',
+    role: p.role || 'student', workplace: p.workplace || '', workplaceMap: p.workplace_map || '',
+    avatar: p.avatar_url || '', createdAt: p.created_at || new Date().toISOString()
+  };
+}
+function mapLog(l) {
+  return {
+    id: l.id, userId: l.user_id, date: l.date, hours: Number(l.hours),
+    location: l.location || '', detail: l.detail || '', image: l.image_url || '', createdAt: l.created_at
+  };
+}
+function mapReport(r) {
+  return {
+    id: r.id, userId: r.user_id, week: String(r.week), summary: r.summary || '', link: r.link || '',
+    status: r.status || 'pending', feedback: r.feedback || '', submittedAt: r.submitted_at || new Date().toISOString()
+  };
+}
+
+// Auth and data loading
+async function loadDepartments() {
+  const { data, error } = await db.from('departments').select('name').order('name');
+  if (error) throw error;
+  state.departments = (data || []).map(d => d.name);
+}
+
+async function loadData() {
+  await loadDepartments();
+  const [profs, logs, reps] = await Promise.all([
+    db.from('profiles').select('*').order('created_at', { ascending: true }),
+    db.from('logs').select('*').order('date', { ascending: false }),
+    db.from('reports').select('*').order('submitted_at', { ascending: false })
+  ]);
+  if (profs.error) throw profs.error;
+  if (logs.error) throw logs.error;
+  if (reps.error) throw reps.error;
+  state.profiles = (profs.data || []).map(mapProfile);
+  state.logs = (logs.data || []).map(mapLog);
+  state.reports = (reps.data || []).map(mapReport);
+  state.profile = state.profiles.find(p => p.id === state.authUser?.id) || null;
+}
+
+async function refreshData() {
+  await loadData();
+}
+
+function showAuth() {
+  $('#app-screen').classList.add('hidden');
+  $('#auth-screen').classList.remove('hidden');
+}
+
+async function enterApp() {
+  const { data: { session } } = await db.auth.getSession();
+  if (!session?.user) return showAuth();
+  state.authUser = session.user;
+  try {
+    await loadData();
+  } catch (err) {
+    console.error(err);
+    toast('โหลดข้อมูลไม่สำเร็จ: ' + (err.message || 'unknown error'));
+    return showAuth();
+  }
+  if (!state.profile) {
+    toast('ไม่พบบัญชีผู้ใช้ในระบบ กรุณาติดต่อผู้ดูแลระบบ');
+    await db.auth.signOut();
+    showAuth();
+    return;
+  }
+  $('#auth-screen').classList.add('hidden');
+  $('#app-screen').classList.remove('hidden');
+  showApp();
+}
 
 // Auth Controls
 function switchAuthTab(tab) {
@@ -51,24 +143,11 @@ function renderDepartmentOptions() {
   if (sel) sel.innerHTML = '<option value="">เลือกแผนกวิชา / สาขา</option>' + departments().map(d => `<option value="${esc(d)}">${esc(d)}</option>`).join('');
 }
 
-renderDepartmentOptions();
 $$('[data-auth-tab]').forEach(btn => btn.addEventListener('click', () => switchAuthTab(btn.dataset.authTab)));
 $('#auth-theme-toggle')?.addEventListener('click', () => setTheme(document.body.classList.contains('light') ? 'dark' : 'light'));
 $('#landing-scroll-top')?.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
 
-// Demo Logins
-const DEMO_ACCOUNTS = {
-  student: ['student@internflow.local', 'Student@InternFlow2026'],
-  teacher: ['teacher@internflow.local', 'Teacher@InternFlow2026']
-};
-$$('[data-demo]').forEach(btn => btn.addEventListener('click', () => {
-  const [email, pwd] = DEMO_ACCOUNTS[btn.dataset.demo];
-  switchAuthTab('login');
-  $('#login-email').value = email; $('#login-password').value = pwd; $('#login-email').focus();
-  toast(`กรอกข้อมูลบัญชี${btn.textContent.trim()} ให้แล้ว กดเข้าสู่ระบบได้เลย`);
-}));
-
-// Password Toggle & Auth Submit
+// Password Toggle
 document.addEventListener('click', e => {
   const btn = e.target.closest('[data-password-toggle]');
   if (!btn) return;
@@ -77,27 +156,47 @@ document.addEventListener('click', e => {
   btn.setAttribute('aria-label', input.type === 'password' ? 'แสดงรหัสผ่าน' : 'ซ่อนรหัสผ่าน');
 });
 
-$('#login-form').addEventListener('submit', e => {
+$('#login-form').addEventListener('submit', async e => {
   e.preventDefault();
+  const btn = e.submitter || $('#login-form button[type=submit]');
   const email = $('#login-email').value.trim().toLowerCase();
-  const user = read(KEYS.users).find(u => u.email === email && u.password === $('#login-password').value);
-  if (!user) return toast('อีเมลหรือรหัสผ่านไม่ถูกต้อง');
-  save(KEYS.session, user.id); showApp();
+  const password = $('#login-password').value;
+  btn.disabled = true;
+  const { error } = await db.auth.signInWithPassword({ email, password });
+  btn.disabled = false;
+  if (error) return toast('อีเมลหรือรหัสผ่านไม่ถูกต้อง');
+  await enterApp();
 });
 
-$('#register-form').addEventListener('submit', e => {
+$('#register-form').addEventListener('submit', async e => {
   e.preventDefault();
+  const btn = e.submitter || $('#register-form button[type=submit]');
   const email = $('#register-email').value.trim().toLowerCase();
-  const users = read(KEYS.users);
-  if (users.some(u => u.email === email)) return toast('อีเมลนี้ถูกใช้งานแล้ว');
-  const user = { id: uid(), name: $('#register-name').value.trim(), email, department: $('#register-department').value, password: $('#register-password').value, role: 'student', createdAt: new Date().toISOString() };
-  users.push(user); save(KEYS.users, users); save(KEYS.session, user.id);
-  showApp(); toast('สร้างบัญชีสำเร็จแล้ว');
+  const password = $('#register-password').value;
+  const name = $('#register-name').value.trim();
+  const department = $('#register-department').value;
+  if (!department) return toast('กรุณาเลือกแผนกวิชา / สาขา');
+  btn.disabled = true;
+  const { data, error } = await db.auth.signUp({ email, password, options: { data: { name, department } } });
+  btn.disabled = false;
+  if (error) {
+    if (/already registered|already been registered/i.test(error.message)) return toast('อีเมลนี้ถูกใช้งานแล้ว');
+    return toast('สมัครไม่สำเร็จ: ' + error.message);
+  }
+  if (!data.session) {
+    $('#register-form').reset();
+    switchAuthTab('login');
+    toast('สมัครสำเร็จ กรุณาคลิก link ยืนยันอีเมลก่อนเข้าสู่ระบบ', 6000);
+    return;
+  }
+  await enterApp();
+  toast('สร้างบัญชีสำเร็จแล้ว');
 });
 
-$('#logout-button').addEventListener('click', () => {
-  localStorage.removeItem(KEYS.session);
-  $('#app-screen').classList.add('hidden'); $('#auth-screen').classList.remove('hidden');
+$('#logout-button').addEventListener('click', async () => {
+  await db.auth.signOut();
+  state.authUser = null; state.profile = null; state.profiles = []; state.logs = []; state.reports = [];
+  showAuth();
   $('#login-form').reset(); switchAuthTab('login');
 });
 
@@ -137,8 +236,7 @@ const pageInfo = {
 let activeView = 'home';
 function showApp() {
   const user = currentUser();
-  if (!user) { $('#app-screen').classList.add('hidden'); $('#auth-screen').classList.remove('hidden'); return; }
-  $('#auth-screen').classList.add('hidden'); $('#app-screen').classList.remove('hidden');
+  if (!user) { showAuth(); return; }
   $('#user-name').textContent = user.name;
   $('#user-avatar').innerHTML = user.avatar ? `<img src="${user.avatar}" alt="รูปโปรไฟล์">` : initials(user.name);
   $('#current-role').textContent = user.department ? `${ROLE[user.role]} · ${user.department}` : ROLE[user.role];
@@ -147,6 +245,7 @@ function showApp() {
 
 function renderNav() {
   const user = currentUser();
+  if (!user) return;
   $('#sidebar').innerHTML = menus[user.role].map(([id, icon, lbl]) => `<button class="nav-btn ${id === activeView ? 'active' : ''}" data-view="${id}"><span class="nav-icon">${icon}</span><span>${lbl}</span></button>`).join('');
   $$('[data-view]').forEach(btn => btn.addEventListener('click', () => { activeView = btn.dataset.view; renderNav(); renderView(); }));
 }
@@ -158,8 +257,7 @@ function renderView() {
   bindView();
 }
 
-
-// Ring / donut chart (SVG). segments: [{ value, cls }]; total = value of a full ring.
+// Ring / donut chart (SVG)
 function ringChart(segments, total, centerBig, centerSmall, label) {
   const sum = segments.reduce((s, x) => s + x.value, 0);
   const full = total || sum;
@@ -198,11 +296,7 @@ function reportDonutCard(reports, title) {
   </div>`;
 }
 
-
 // Overview helpers
-const localISO = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-const sumHours = ls => ls.reduce((s, l) => s + (Number(l.hours) || 8), 0);
-
 function welcomeCard(user, text, cta) {
   const h = new Date().getHours();
   const hello = h < 12 ? 'สวัสดีตอนเช้า' : h < 17 ? 'สวัสดีตอนบ่าย' : 'สวัสดีตอนเย็น';
@@ -240,10 +334,10 @@ function recentLogsCard(logs, title, subtitle, showName, go) {
 // Views
 const views = {
   home() {
-    const user = currentUser(), logs = read(KEYS.logs), reports = read(KEYS.reports);
+    const user = currentUser(), logs = state.logs, reports = state.reports;
     const ownLogs = logs.filter(l => l.userId === user.id), ownReports = reports.filter(r => r.userId === user.id);
     if (user.role === 'student') {
-      const totalHours = ownLogs.reduce((s, l) => s + (Number(l.hours) || 8), 0), targetHours = 320;
+      const totalHours = sumHours(ownLogs), targetHours = TARGET_HOURS;
       const percent = Math.min(100, Math.round((totalHours / targetHours) * 100));
       const loggedToday = ownLogs.some(l => l.date === localISO(new Date()));
       const welcome = loggedToday
@@ -295,9 +389,9 @@ const views = {
           ${renderReports(ownReports, false)}
         </div>`;
     }
-    const students = read(KEYS.users).filter(u => u.role === 'student');
+    const students = state.profiles.filter(u => u.role === 'student');
     const ids = new Set(students.map(s => s.id));
-    const classHours = logs.filter(l => ids.has(l.userId)).reduce((s, l) => s + (Number(l.hours) || 8), 0), classTarget = students.length * 320;
+    const classHours = sumHours(logs.filter(l => ids.has(l.userId))), classTarget = students.length * TARGET_HOURS;
     const classPercent = classTarget ? Math.min(100, Math.round(classHours / classTarget * 100)) : 0;
     const pendingCount = reports.filter(r => r.status === 'pending').length;
     const staffWelcome = pendingCount
@@ -317,7 +411,7 @@ const views = {
             ${ringChart([{ value: Math.min(classHours, classTarget), cls: 'seg-primary' }], classTarget, classPercent + '%', `${classHours} / ${classTarget} ชม.`, `ชั่วโมงรวมของนักเรียน ${classHours} จาก ${classTarget} ชั่วโมง คิดเป็น ${classPercent} เปอร์เซ็นต์`)}
             <div class="ring-side">
               ${ringLegend([{ cls: 'seg-primary', label: 'สะสมแล้ว', value: classHours + ' ชม.' }, { cls: 'seg-track', label: 'คงเหลือ', value: Math.max(0, classTarget - classHours) + ' ชม.' }])}
-              <p class="ring-note">เป้าหมาย ${students.length} คน × 320 ชม.</p>
+              <p class="ring-note">เป้าหมาย ${students.length} คน × ${TARGET_HOURS} ชม.</p>
             </div>
           </div>
         </div>
@@ -331,6 +425,7 @@ const views = {
   },
 
   daily() {
+    const ownLogs = state.logs.filter(l => l.userId === currentUser().id);
     return `
       <div class="card">
         <div class="card-title-row"><div><h2>เพิ่มบันทึกการปฏิบัติงาน</h2><p class="card-subtitle">ข้อมูลจะปรากฏในบัญชีของคุณเท่านั้น</p></div></div>
@@ -351,11 +446,11 @@ const views = {
           <div class="form-actions"><button class="btn btn-primary" type="submit">บันทึกข้อมูล</button></div>
         </form>
       </div>
-      <div class="card"><div class="card-title-row"><div><h2>บันทึกงานของฉัน</h2><p class="card-subtitle">${read(KEYS.logs).filter(l => l.userId === currentUser().id).length} รายการ</p></div></div>${renderLogs(read(KEYS.logs).filter(l => l.userId === currentUser().id))}</div>`;
+      <div class="card"><div class="card-title-row"><div><h2>บันทึกงานของฉัน</h2><p class="card-subtitle">${ownLogs.length} รายการ</p></div></div>${renderLogs(ownLogs)}</div>`;
   },
 
   reports() {
-    const reports = read(KEYS.reports).filter(r => r.userId === currentUser().id);
+    const reports = state.reports.filter(r => r.userId === currentUser().id);
     return `
       <div class="card">
         <div class="card-title-row"><div><h2>ส่งรายงานประจำสัปดาห์</h2><p class="card-subtitle">อาจารย์จะตรวจและแจ้งผลผ่านระบบ</p></div></div>
@@ -387,7 +482,7 @@ const views = {
       <div class="card">
         <div class="card-title-row"><div><h2>บันทึกงานทุกบัญชี</h2><p class="card-subtitle">ผู้ดูแลระบบสามารถลบรายการที่ไม่ถูกต้องได้</p></div></div>
         <div class="filter-bar"><input id="log-search" class="input" placeholder="ค้นหาชื่อ แผนก หรือรายละเอียด"><input id="log-date-filter" class="input" type="date"></div>
-        <div id="admin-log-list">${renderLogs(read(KEYS.logs), true)}</div>
+        <div id="admin-log-list">${renderLogs(state.logs, true)}</div>
       </div>`;
   },
 
@@ -431,7 +526,7 @@ const views = {
   },
 
   users() {
-    const users = read(KEYS.users);
+    const users = state.profiles;
     return `
       <div class="card">
         <div class="card-title-row"><div><h2>บัญชีผู้ใช้</h2><p class="card-subtitle">ปรับเปลี่ยนบทบาท หรือเอาบัญชีออกจากระบบ</p></div><span class="role-pill">${users.length} บัญชี</span></div>
@@ -442,7 +537,7 @@ const views = {
               <td><b>${esc(u.name)}</b></td><td>${esc(u.email)}</td>
               <td><select class="role-select" data-user-role="${u.id}">${Object.entries(ROLE).map(([r, l]) => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
               <td><select class="role-select" data-user-department="${u.id}"><option value="">ไม่ระบุแผนก</option>${departments().map(d => `<option value="${esc(d)}" ${u.department === d ? 'selected' : ''}>${esc(d)}</option>`).join('')}</select></td>
-              <td>${formatDate(u.createdAt.slice(0, 10))}</td>
+              <td>${formatDate((u.createdAt || '').slice(0, 10))}</td>
               <td>${u.id === currentUser().id ? '<span class="muted">บัญชีคุณ</span>' : `<button class="btn btn-danger btn-small" data-delete-user="${u.id}">ลบ</button>`}</td>
             </tr>`).join('')}</tbody>
         </table></div>
@@ -450,7 +545,7 @@ const views = {
   },
 
   departments() {
-    const depts = departments(), users = read(KEYS.users);
+    const depts = departments(), users = state.profiles;
     return `
       <div class="card">
         <div class="card-title-row"><div><h2>เพิ่มแผนกวิชาใหม่</h2><p class="card-subtitle">สร้างแผนกวิชาเพื่อให้นักเรียนและอาจารย์เลือกสังกัด</p></div></div>
@@ -476,7 +571,6 @@ const views = {
 };
 
 // Render Helpers
-const userFor = id => read(KEYS.users).find(u => u.id === id);
 const statusLabel = s => s === 'approved' ? 'อนุมัติแล้ว' : s === 'revision' ? 'ส่งกลับให้แก้ไข' : 'รอตรวจ';
 
 function renderReports(reports, showDel = false, incStudent = false) {
@@ -504,7 +598,7 @@ function renderReports(reports, showDel = false, incStudent = false) {
 
 function renderReviewReports() {
   const query = $('#report-search')?.value.trim().toLowerCase() || '', status = $('#report-status-filter')?.value || 'all', dept = $('#report-dept-filter')?.value || 'all';
-  const list = read(KEYS.reports).filter(r => {
+  const list = state.reports.filter(r => {
     const stu = userFor(r.userId);
     return (dept === 'all' || stu?.department === dept) && (status === 'all' || r.status === status) && (`${stu?.name || ''} ${stu?.department || ''} ${r.summary} ${r.week}`).toLowerCase().includes(query);
   });
@@ -546,7 +640,7 @@ function renderLogs(logs, admin = false) {
     const user = userFor(l.userId);
     return `
       <article class="entry">
-        <div class="entry-photo">${l.image ? `<img src="${l.image}" alt="รูปภาพ" data-lightbox="${l.id}">` : 'ไม่มีรูป'}</div>
+        <div class="entry-photo">${l.image ? `<img src="${esc(l.image)}" alt="รูปภาพ" data-lightbox="${l.id}">` : 'ไม่มีรูป'}</div>
         <div class="entry-body">
           <div class="entry-meta">${admin ? `<strong>${esc(user?.name || 'ไม่พบบัญชี')}</strong><span>•</span>` : ''}<strong>${formatDate(l.date)}</strong><span class="hour-badge">${esc(l.hours || 8)} ชม.</span><span>•</span><span>${esc(l.location)}</span></div>
           <div class="entry-text">${esc(l.detail)}</div>
@@ -555,6 +649,18 @@ function renderLogs(logs, admin = false) {
       </article>`;
   }).join('')}</div>`;
 }
+
+// Storage helper
+async function uploadImage(file, prefix) {
+  const ext = (file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
+  const path = `${currentUser().id}/${prefix}-${uid()}.${ext}`;
+  const { error } = await db.storage.from(BUCKET).upload(path, file, { cacheControl: '3600', upsert: false, contentType: file.type || 'image/jpeg' });
+  if (error) throw error;
+  const { data } = db.storage.from(BUCKET).getPublicUrl(path);
+  return data.publicUrl;
+}
+
+const fileToDataUrl = f => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(f); });
 
 // Bind Events
 function bindView() {
@@ -566,80 +672,132 @@ function bindView() {
     let curAvatar = currentUser().avatar || '';
     $('#profile-avatar').addEventListener('change', async e => {
       const f = e.target.files[0];
-      if (!f || f.size > 10 * 1024 * 1024) return toast('ไฟล์ต้องไม่เกิน 10 MB');
-      curAvatar = await fileToDataUrl(f);
-      $('#settings-avatar').innerHTML = `<img src="${curAvatar}" alt="โปรไฟล์">`;
+      if (!f) return;
+      if (f.size > 10 * 1024 * 1024) return toast('ไฟล์ต้องไม่เกิน 10 MB');
+      try {
+        const preview = await fileToDataUrl(f);
+        $('#settings-avatar').innerHTML = `<img src="${preview}" alt="โปรไฟล์">`;
+        curAvatar = await uploadImage(f, 'avatar');
+        toast('อัปโหลดรูปโปรไฟล์แล้ว กดบันทึกโปรไฟล์เพื่อยืนยัน');
+      } catch (err) {
+        console.error(err);
+        toast('อัปโหลดรูปไม่สำเร็จ: ' + (err.message || ''));
+      }
     });
     $('#remove-avatar')?.addEventListener('click', () => { curAvatar = ''; $('#profile-avatar').value = ''; $('#settings-avatar').textContent = initials(currentUser().name); });
-    profileForm.addEventListener('submit', e => {
+    profileForm.addEventListener('submit', async e => {
       e.preventDefault();
-      const users = read(KEYS.users), u = users.find(x => x.id === currentUser().id);
-      u.name = $('#profile-name').value.trim(); u.department = $('#profile-department').value;
-      if ($('#profile-workplace')) { u.workplace = $('#profile-workplace').value.trim(); u.workplaceMap = safeUrl($('#profile-workplace-map')?.value); }
-      u.avatar = curAvatar; save(KEYS.users, users);
+      const patch = { name: $('#profile-name').value.trim(), department: $('#profile-department').value || null, avatar_url: curAvatar || null };
+      if ($('#profile-workplace')) {
+        patch.workplace = $('#profile-workplace').value.trim() || null;
+        patch.workplace_map = safeUrl($('#profile-workplace-map')?.value) || null;
+      }
+      const { error } = await db.from('profiles').update(patch).eq('id', currentUser().id);
+      if (error) return toast('บันทึกไม่สำเร็จ: ' + error.message);
+      await refreshData();
       showApp(); activeView = 'settings'; renderNav(); renderView(); toast('บันทึกโปรไฟล์เรียบร้อยแล้ว');
     });
   }
 
   // Add / Delete Department
-  $('#add-dept-form')?.addEventListener('submit', e => {
+  $('#add-dept-form')?.addEventListener('submit', async e => {
     e.preventDefault();
-    const name = $('#new-dept-name').value.trim(), depts = departments();
-    if (!name || depts.some(d => d.toLowerCase() === name.toLowerCase())) return toast('ชื่อแผนกไม่ถูกต้องหรือมีอยู่แล้ว');
-    depts.push(name); save(KEYS.departments, depts); renderDepartmentOptions(); toast('เพิ่มแผนกวิชาเรียบร้อยแล้ว'); renderView();
+    const name = $('#new-dept-name').value.trim();
+    if (!name) return toast('กรุณากรอกชื่อแผนก');
+    if (departments().some(d => d.toLowerCase() === name.toLowerCase())) return toast('มีแผนกวิชานี้อยู่แล้ว');
+    const { error } = await db.from('departments').insert({ name });
+    if (error) return toast('เพิ่มไม่สำเร็จ: ' + error.message);
+    await loadDepartments(); renderDepartmentOptions(); toast('เพิ่มแผนกวิชาเรียบร้อยแล้ว'); renderView();
   });
-  $$('[data-delete-dept]').forEach(b => b.addEventListener('click', () => {
+  $$('[data-delete-dept]').forEach(b => b.addEventListener('click', async () => {
     const name = b.dataset.deleteDept;
-    if (read(KEYS.users).some(u => u.department === name)) return toast('ยังลบไม่ได้ มีผู้ใช้งานในแผนกนี้');
-    if (!confirm(`ต้องการลบแผนก “${name}” หรือไม่?`)) return;
-    save(KEYS.departments, departments().filter(d => d !== name)); renderDepartmentOptions(); toast('ลบแผนกวิชาเรียบร้อยแล้ว'); renderView();
+    if (state.profiles.some(u => u.department === name)) return toast('ยังลบไม่ได้ มีผู้ใช้งานในแผนกนี้');
+    if (!confirm(`ต้องการลบแผนก "${name}" หรือไม่?`)) return;
+    const { error } = await db.from('departments').delete().eq('name', name);
+    if (error) return toast('ลบไม่สำเร็จ: ' + error.message);
+    await loadDepartments(); renderDepartmentOptions(); toast('ลบแผนกวิชาเรียบร้อยแล้ว'); renderView();
   }));
 
   // Password Form
-  $('#password-form')?.addEventListener('submit', e => {
+  $('#password-form')?.addEventListener('submit', async e => {
     e.preventDefault();
-    const users = read(KEYS.users), u = users.find(x => x.id === currentUser().id);
-    if (u.password !== $('#current-password').value) return toast('รหัสผ่านปัจจุบันไม่ถูกต้อง');
-    if ($('#new-password').value.length < 6 || $('#new-password').value !== $('#confirm-password').value) return toast('รหัสผ่านใหม่ไม่ตรงกันหรือสั้นกว่า 6 ตัวอักษร');
-    u.password = $('#new-password').value; save(KEYS.users, users); e.target.reset(); toast('เปลี่ยนรหัสผ่านเรียบร้อยแล้ว');
+    const cur = $('#current-password').value, next = $('#new-password').value, confirmPwd = $('#confirm-password').value;
+    if (next.length < 6 || next !== confirmPwd) return toast('รหัสผ่านใหม่ไม่ตรงกันหรือสั้นกว่า 6 ตัวอักษร');
+    const { error: verifyError } = await db.auth.signInWithPassword({ email: currentUser().email, password: cur });
+    if (verifyError) return toast('รหัสผ่านปัจจุบันไม่ถูกต้อง');
+    const { error } = await db.auth.updateUser({ password: next });
+    if (error) return toast('เปลี่ยนรหัสผ่านไม่สำเร็จ: ' + error.message);
+    e.target.reset(); toast('เปลี่ยนรหัสผ่านเรียบร้อยแล้ว');
   });
 
   // Daily Form
   $('#log-image')?.addEventListener('change', async e => {
     const f = e.target.files[0];
-    if (f && f.size <= 10 * 1024 * 1024) {
+    if (!f) return;
+    if (f.size > 10 * 1024 * 1024) { e.target.value = ''; return toast('ไฟล์ต้องไม่เกิน 10 MB'); }
+    try {
       const url = await fileToDataUrl(f);
-      $('#image-preview').src = url; $('#image-preview-wrap').style.display = 'block'; $('#image-preview-wrap').dataset.image = url;
-    }
+      $('#image-preview').src = url; $('#image-preview-wrap').style.display = 'block';
+    } catch { toast('อ่านไฟล์รูปไม่สำเร็จ'); }
   });
   $$('[data-hours]').forEach(btn => btn.addEventListener('click', () => {
     $('#log-hours').value = btn.dataset.hours; $$('[data-hours]').forEach(b => b.classList.toggle('active', b === btn));
   }));
-  $('#daily-form')?.addEventListener('submit', e => {
+  $('#daily-form')?.addEventListener('submit', async e => {
     e.preventDefault();
     const hours = Number($('#log-hours').value);
     if (!hours || hours < 0.5 || hours > 24) return toast('กรุณากรอกชั่วโมงระหว่าง 0.5 - 24');
-    const logs = read(KEYS.logs);
-    logs.push({ id: uid(), userId: currentUser().id, date: $('#log-date').value, hours, location: $('#log-location').value.trim(), detail: $('#log-detail').value.trim(), image: $('#image-preview-wrap').dataset.image || '', createdAt: new Date().toISOString() });
-    save(KEYS.logs, logs); toast('บันทึกงานเรียบร้อยแล้ว'); activeView = 'home'; renderNav(); renderView();
+    const file = $('#log-image').files[0];
+    if (file && file.size > 10 * 1024 * 1024) return toast('ไฟล์ต้องไม่เกิน 10 MB');
+    const btn = e.submitter || $('#daily-form button[type=submit]');
+    btn.disabled = true;
+    try {
+      let imageUrl = null;
+      if (file) imageUrl = await uploadImage(file, 'log');
+      const { error } = await db.from('logs').insert({
+        user_id: currentUser().id,
+        date: $('#log-date').value,
+        hours,
+        location: $('#log-location').value.trim(),
+        detail: $('#log-detail').value.trim(),
+        image_url: imageUrl
+      });
+      if (error) throw error;
+      await refreshData(); toast('บันทึกงานเรียบร้อยแล้ว'); activeView = 'home'; renderNav(); renderView();
+    } catch (err) {
+      console.error(err); toast('บันทึกไม่สำเร็จ: ' + (err.message || ''));
+    } finally { btn.disabled = false; }
   });
 
   // Report Form
-  $('#report-form')?.addEventListener('submit', e => {
+  $('#report-form')?.addEventListener('submit', async e => {
     e.preventDefault();
-    const reports = read(KEYS.reports);
-    reports.push({ id: uid(), userId: currentUser().id, week: $('#report-week').value, summary: $('#report-summary').value.trim(), link: safeUrl($('#report-link').value), status: 'pending', feedback: '', submittedAt: new Date().toISOString() });
-    save(KEYS.reports, reports); toast('ส่งรายงานให้อาจารย์ตรวจแล้ว'); renderView();
+    const btn = e.submitter || $('#report-form button[type=submit]');
+    btn.disabled = true;
+    try {
+      const { error } = await db.from('reports').insert({
+        user_id: currentUser().id,
+        week: Number($('#report-week').value),
+        summary: $('#report-summary').value.trim(),
+        link: safeUrl($('#report-link').value) || null,
+        status: 'pending',
+        feedback: ''
+      });
+      if (error) throw error;
+      await refreshData(); toast('ส่งรายงานให้อาจารย์ตรวจแล้ว'); renderView();
+    } catch (err) {
+      console.error(err); toast('ส่งรายงานไม่สำเร็จ: ' + (err.message || ''));
+    } finally { btn.disabled = false; }
   });
 
   // Filters & Reviews
   ['#report-search', '#report-status-filter', '#report-dept-filter'].forEach(s => $(s)?.addEventListener('input', () => $('#review-list').innerHTML = renderReviewReports()));
   ['#log-search', '#log-date-filter'].forEach(s => $(s)?.addEventListener('input', () => {
     const q = $('#log-search').value.toLowerCase(), d = $('#log-date-filter').value;
-    $('#admin-log-list').innerHTML = renderLogs(read(KEYS.logs).filter(l => (!d || l.date === d) && (`${userFor(l.userId)?.name || ''} ${l.location} ${l.detail}`).toLowerCase().includes(q)), true);
+    $('#admin-log-list').innerHTML = renderLogs(state.logs.filter(l => (!d || l.date === d) && (`${userFor(l.userId)?.name || ''} ${l.location} ${l.detail}`).toLowerCase().includes(q)), true);
   }));
 
-  $('#review-list')?.addEventListener('click', e => {
+  $('#review-list')?.addEventListener('click', async e => {
     const qBtn = e.target.closest('[data-quick-feedback]');
     if (qBtn) {
       $(`[data-review-feedback="${qBtn.dataset.target}"]`).value = qBtn.dataset.quickFeedback;
@@ -648,34 +806,55 @@ function bindView() {
     }
     const saveBtn = e.target.closest('[data-save-review]');
     if (saveBtn) {
-      const id = saveBtn.dataset.saveReview, reports = read(KEYS.reports), r = reports.find(x => x.id === id);
-      if (r) { r.status = $(`[data-review-status="${id}"]`).value; r.feedback = $(`[data-review-feedback="${id}"]`).value.trim(); save(KEYS.reports, reports); toast(`บันทึกผลตรวจสัปดาห์ที่ ${r.week} แล้ว`); $('#review-list').innerHTML = renderReviewReports(); }
+      const id = saveBtn.dataset.saveReview;
+      saveBtn.disabled = true;
+      const { error } = await db.from('reports').update({
+        status: $(`[data-review-status="${id}"]`).value,
+        feedback: $(`[data-review-feedback="${id}"]`).value.trim()
+      }).eq('id', id);
+      saveBtn.disabled = false;
+      if (error) return toast('บันทึกผลตรวจไม่สำเร็จ: ' + error.message);
+      await refreshData(); toast('บันทึกผลตรวจแล้ว'); $('#review-list').innerHTML = renderReviewReports();
     }
   });
 
   // Delete Actions
-  $$('[data-delete-log]').forEach(b => b.addEventListener('click', () => removeItem(KEYS.logs, b.dataset.deleteLog, 'บันทึกงาน')));
-  $$('[data-delete-report]').forEach(b => b.addEventListener('click', () => removeItem(KEYS.reports, b.dataset.deleteReport, 'รายงาน')));
-  $$('[data-delete-user]').forEach(b => b.addEventListener('click', () => {
+  $$('[data-delete-log]').forEach(b => b.addEventListener('click', async () => {
+    if (!confirm('ต้องการลบบันทึกงานนี้หรือไม่?')) return;
+    const { error } = await db.from('logs').delete().eq('id', b.dataset.deleteLog);
+    if (error) return toast('ลบไม่สำเร็จ: ' + error.message);
+    await refreshData(); toast('ลบบันทึกงานเรียบร้อยแล้ว'); renderView();
+  }));
+  $$('[data-delete-report]').forEach(b => b.addEventListener('click', async () => {
+    if (!confirm('ต้องการลบรายงานนี้หรือไม่?')) return;
+    const { error } = await db.from('reports').delete().eq('id', b.dataset.deleteReport);
+    if (error) return toast('ลบไม่สำเร็จ: ' + error.message);
+    await refreshData(); toast('ลบรายงานเรียบร้อยแล้ว'); renderView();
+  }));
+  $$('[data-delete-user]').forEach(b => b.addEventListener('click', async () => {
     if (!confirm('ลบบัญชีนี้รวมถึงข้อมูลทั้งหมดหรือไม่?')) return;
-    const id = b.dataset.deleteUser;
-    save(KEYS.users, read(KEYS.users).filter(u => u.id !== id)); save(KEYS.logs, read(KEYS.logs).filter(l => l.userId !== id)); save(KEYS.reports, read(KEYS.reports).filter(r => r.userId !== id));
-    toast('ลบบัญชีเรียบร้อยแล้ว'); renderView();
+    const { error } = await db.rpc('admin_delete_user', { target_id: b.dataset.deleteUser });
+    if (error) return toast('ลบบัญชีไม่สำเร็จ: ' + error.message);
+    await refreshData(); toast('ลบบัญชีเรียบร้อยแล้ว'); renderView();
   }));
 
-  $$('[data-user-role]').forEach(s => s.addEventListener('change', () => { const u = read(KEYS.users); u.find(x => x.id === s.dataset.userRole).role = s.value; save(KEYS.users, u); toast('ปรับบทบาทแล้ว'); }));
-  $$('[data-user-department]').forEach(s => s.addEventListener('change', () => { const u = read(KEYS.users), item = u.find(x => x.id === s.dataset.userDepartment); item.department = s.value; save(KEYS.users, u); toast('ปรับแผนกแล้ว'); if (item.id === currentUser().id) showApp(); }));
-  $$('[data-lightbox]').forEach(img => img.addEventListener('click', () => openLightbox(read(KEYS.logs).find(l => l.id === img.dataset.lightbox)?.image)));
+  $$('[data-user-role]').forEach(s => s.addEventListener('change', async () => {
+    const { error } = await db.from('profiles').update({ role: s.value }).eq('id', s.dataset.userRole);
+    if (error) { toast('ปรับบทบาทไม่สำเร็จ: ' + error.message); return renderView(); }
+    await refreshData(); toast('ปรับบทบาทแล้ว');
+  }));
+  $$('[data-user-department]').forEach(s => s.addEventListener('change', async () => {
+    const { error } = await db.from('profiles').update({ department: s.value || null }).eq('id', s.dataset.userDepartment);
+    if (error) { toast('ปรับแผนกไม่สำเร็จ: ' + error.message); return renderView(); }
+    await refreshData(); toast('ปรับแผนกแล้ว');
+    if (s.dataset.userDepartment === currentUser().id) showApp();
+  }));
+  $$('[data-lightbox]').forEach(img => img.addEventListener('click', () => openLightbox(state.logs.find(l => l.id === img.dataset.lightbox)?.image)));
 }
 
-function removeItem(key, id, lbl) {
-  if (!confirm(`ต้องการลบ${lbl}นี้หรือไม่?`)) return;
-  save(key, read(key).filter(i => i.id !== id)); toast(`ลบ${lbl}เรียบร้อยแล้ว`); renderView();
-}
-const fileToDataUrl = f => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(f); });
 function openLightbox(img) {
   if (!img) return;
-  $('#modal-root').innerHTML = `<div class="modal-backdrop" data-close-modal><div class="modal"><div class="modal-head"><h2>รูปภาพประกอบการทำงาน</h2><button class="icon-btn" data-close-modal>×</button></div><img class="lightbox-image" src="${img}" alt="รูปภาพ"></div></div>`;
+  $('#modal-root').innerHTML = `<div class="modal-backdrop" data-close-modal><div class="modal"><div class="modal-head"><h2>รูปภาพประกอบการทำงาน</h2><button class="icon-btn" data-close-modal>×</button></div><img class="lightbox-image" src="${esc(img)}" alt="รูปภาพ"></div></div>`;
   $$('[data-close-modal]').forEach(el => el.addEventListener('click', e => { if (e.target === el || e.target.closest('[data-close-modal]')) $('#modal-root').innerHTML = ''; }));
 }
 
@@ -709,32 +888,34 @@ function initParallax() {
   });
 }
 
-// Seed Demo Data
-function seedDefaultAccounts() {
-  // เอาแอดมินเดโมรุ่นเก่า (รหัสผ่านเคยอยู่ในโค้ดสาธารณะ) ออกจาก localStorage
-  const users = read(KEYS.users).filter(u => !(u.id === 'admin-1' && u.password === 'Admin@InternFlow2026'));
-  const demos = [
-    { id: 'teacher-1', name: 'อาจารย์ปัณณรุจน์ สอนดีลบ', email: 'teacher@internflow.local', password: 'Teacher@InternFlow2026', role: 'teacher', department: '', createdAt: new Date().toISOString() },
-    { id: 'student-1', name: 'นายฐานุปัติ นกกระตั่ว', email: 'student@internflow.local', password: 'Student@InternFlow2026', role: 'student', department: 'เทคโนโลยีธุรกิจดิจิทัล', workplace: 'บริษัท ดิจิทัล อินโนเวชั่น ซอฟต์แวร์ จำกัด', workplaceMap: 'https://maps.google.com/?q=Bangkok', createdAt: new Date().toISOString() }
-  ];
-  let changed = false;
-  demos.forEach(d => { if (!users.some(u => u.email === d.email)) { users.push(d); changed = true; } });
-  if (changed || users.length !== read(KEYS.users).length) save(KEYS.users, users);
+// Boot
+async function boot() {
+  setTheme(localStorage.getItem(THEME_KEY) || 'dark');
+  try {
+    await loadDepartments();
+  } catch (err) {
+    console.error(err);
+    toast('เชื่อมต่อฐานข้อมูลไม่สำเร็จ: ' + (err.message || ''), 6000);
+  }
+  renderDepartmentOptions();
 
-  if (read(KEYS.reports).length === 0) {
-    save(KEYS.reports, [
-      { id: 'rep-1', userId: 'student-1', week: '1', summary: 'เข้าร่วมปฐมนิเทศที่สถานประกอบการ ศึกษาโครงสร้างองค์กร และเริ่มเรียนรู้ระบบงาน Frontend UI ร่วมกับพี่เลี้ยง', link: 'https://github.com/example/internship-project', status: 'pending', feedback: '', submittedAt: new Date(Date.now() - 864e5 * 4).toISOString() },
-      { id: 'rep-2', userId: 'student-1', week: '2', summary: 'ออกแบบและเขียนโค้ดระบบบันทึกเวลาฝึกงานรายชั่วโมง และระบบปักหมุดแผนที่ Google Maps รองรับทุกอุปกรณ์', link: 'https://drive.google.com/sample', status: 'pending', feedback: '', submittedAt: new Date(Date.now() - 864e5 * 1).toISOString() }
-    ]);
+  db.auth.onAuthStateChange((event, session) => {
+    if (event === 'SIGNED_OUT') {
+      state.authUser = null; state.profile = null;
+      showAuth();
+    }
+  });
+
+  const { data: { session } } = await db.auth.getSession();
+  if (session?.user) {
+    await enterApp();
+  } else {
+    showAuth();
   }
-  if (read(KEYS.logs).length === 0) {
-    save(KEYS.logs, [{ id: 'log-1', userId: 'student-1', date: today(), hours: 8, location: 'บริษัท ดิจิทัล อินโนเวชั่น ซอฟต์แวร์ จำกัด', detail: 'พัฒนาและปรับปรุง UI หน้าเว็บแดชบอร์ดตามข้อเสนอแนะ พร้อมทดสอบความเข้ากันได้บนมือถือและ iPad', image: '', createdAt: new Date().toISOString() }]);
-  }
+
+  initMagneticButtons();
+  initParallax();
+  switchAuthTab('login');
 }
 
-// Boot
-seedDefaultAccounts();
-setTheme(localStorage.getItem(KEYS.theme) || 'dark');
-showApp();
-if (document.readyState === 'loading') { window.addEventListener('DOMContentLoaded', () => { initMagneticButtons(); initParallax(); }); }
-else { initMagneticButtons(); initParallax(); }
+boot();
