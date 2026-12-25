@@ -144,6 +144,7 @@ function renderDepartmentOptions() {
 }
 
 $$('[data-auth-tab]').forEach(btn => btn.addEventListener('click', () => switchAuthTab(btn.dataset.authTab)));
+$$('[data-auth-jump]').forEach(btn => btn.addEventListener('click', () => switchAuthTab(btn.dataset.authJump)));
 $('#auth-theme-toggle')?.addEventListener('click', () => setTheme(document.body.classList.contains('light') ? 'dark' : 'light'));
 $('#landing-scroll-top')?.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
 
@@ -156,6 +157,23 @@ document.addEventListener('click', e => {
   btn.setAttribute('aria-label', input.type === 'password' ? 'แสดงรหัสผ่าน' : 'ซ่อนรหัสผ่าน');
 });
 
+// Remember emails previously used on this device for login suggestions.
+const RECENT_EMAILS_KEY = 'internflow_recent_emails';
+const readRecentEmails = () => { try { return JSON.parse(localStorage.getItem(RECENT_EMAILS_KEY)) || []; } catch { return []; } };
+function rememberEmail(email) {
+  if (!email) return;
+  const list = readRecentEmails().filter(e => e !== email);
+  list.unshift(email);
+  try { localStorage.setItem(RECENT_EMAILS_KEY, JSON.stringify(list.slice(0, 6))); } catch {}
+  renderEmailSuggestions();
+}
+function renderEmailSuggestions() {
+  const dl = $('#login-email-suggestions');
+  if (!dl) return;
+  dl.innerHTML = readRecentEmails().map(e => `<option value="${esc(e)}"></option>`).join('');
+}
+renderEmailSuggestions();
+
 $('#login-form').addEventListener('submit', async e => {
   e.preventDefault();
   const btn = e.submitter || $('#login-form button[type=submit]');
@@ -165,6 +183,7 @@ $('#login-form').addEventListener('submit', async e => {
   const { error } = await db.auth.signInWithPassword({ email, password });
   btn.disabled = false;
   if (error) return toast('อีเมลหรือรหัสผ่านไม่ถูกต้อง');
+  rememberEmail(email);
   await enterApp();
 });
 
@@ -185,10 +204,12 @@ $('#register-form').addEventListener('submit', async e => {
   }
   if (!data.session) {
     $('#register-form').reset();
+    rememberEmail(email);
     switchAuthTab('login');
     toast('สมัครสำเร็จ กรุณาคลิก link ยืนยันอีเมลก่อนเข้าสู่ระบบ', 6000);
     return;
   }
+  rememberEmail(email);
   await enterApp();
   toast('สร้างบัญชีสำเร็จแล้ว');
 });

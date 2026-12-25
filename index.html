@@ -66,7 +66,8 @@
           <form id="login-form" class="form-grid">
             <div class="field-group">
               <label for="login-email">อีเมล</label>
-              <input id="login-email" name="email" class="input" type="email" autocomplete="username" required placeholder="name@example.com">
+              <input id="login-email" name="email" class="input" type="email" autocomplete="username" list="login-email-suggestions" required placeholder="name@example.com">
+              <datalist id="login-email-suggestions"></datalist>
             </div>
             <div class="field-group">
               <label for="login-password">รหัสผ่าน</label>
@@ -78,7 +79,11 @@
             <button class="footer-glass-pill submit-pill btn-block magnetic" type="submit"><span>เข้าสู่ระบบ</span><b>→</b></button>
           </form>
 
-</div>
+          <div class="login-extra">
+            <span class="login-extra-label">ยังไม่มีบัญชีในระบบ?</span>
+            <button type="button" class="footer-glass-pill login-extra-btn magnetic" data-auth-jump="register">สร้างบัญชีใหม่</button>
+          </div>
+        </div>
         <div id="register-panel" class="hidden">
           <div class="notice">สร้างบัญชีแล้วระบบจะส่งอีเมลยืนยันไปยังอีเมลของคุณ บัญชีใหม่จะได้รับสิทธิ์นักเรียนโดยอัตโนมัติ</div>
           <form id="register-form" class="form-grid">
