@@ -84,24 +84,35 @@ async function loadDepartments() {
   state.departments = (data || []).map(d => d.name);
 }
 
-async function loadData() {
-  await loadDepartments();
-  const [profs, logs, reps] = await Promise.all([
-    db.from('profiles').select('*').order('created_at', { ascending: true }),
-    db.from('logs').select('*').order('date', { ascending: false }),
-    db.from('reports').select('*').order('submitted_at', { ascending: false })
-  ]);
-  if (profs.error) throw profs.error;
-  if (logs.error) throw logs.error;
-  if (reps.error) throw reps.error;
-  state.profiles = (profs.data || []).map(mapProfile);
-  state.logs = (logs.data || []).map(mapLog);
-  state.reports = (reps.data || []).map(mapReport);
+async function loadProfiles() {
+  const { data, error } = await db.from('profiles').select('*').order('created_at', { ascending: true });
+  if (error) throw error;
+  state.profiles = (data || []).map(mapProfile);
   state.profile = state.profiles.find(p => p.id === state.authUser?.id) || null;
 }
 
+async function loadReports() {
+  const { data, error } = await db.from('reports').select('*').order('submitted_at', { ascending: false });
+  if (error) throw error;
+  state.reports = (data || []).map(mapReport);
+}
+
+async function loadLogs() {
+  const { data, error } = await db.from('logs').select('*').order('date', { ascending: false });
+  if (error) throw error;
+  state.logs = (data || []).map(mapLog);
+}
+
+async function loadData() {
+  await loadDepartments();
+  await loadProfiles();
+  if (!state.profile) return;
+  await Promise.all([loadLogs(), loadReports()]);
+}
+
 async function refreshData() {
-  await loadData();
+  if (!state.profile) return loadData();
+  await Promise.all([loadLogs(), loadReports(), loadProfiles()]);
 }
 
 function showAuth() {
@@ -117,7 +128,7 @@ async function enterApp() {
     await loadData();
   } catch (err) {
     console.error(err);
-    toast('โหลดข้อมูลไม่สำเร็จ: ' + (err.message || 'unknown error'));
+    toast('โหลดข้อมูลไม่สำเร็จ: ' + (err.message || 'unknown error'), 6000);
     return showAuth();
   }
   if (!state.profile) {
@@ -829,13 +840,22 @@ function bindView() {
     if (saveBtn) {
       const id = saveBtn.dataset.saveReview;
       saveBtn.disabled = true;
-      const { error } = await db.from('reports').update({
-        status: $(`[data-review-status="${id}"]`).value,
-        feedback: $(`[data-review-feedback="${id}"]`).value.trim()
-      }).eq('id', id);
-      saveBtn.disabled = false;
-      if (error) return toast('บันทึกผลตรวจไม่สำเร็จ: ' + error.message);
-      await refreshData(); toast('บันทึกผลตรวจแล้ว'); $('#review-list').innerHTML = renderReviewReports();
+      try {
+        const { error } = await db.from('reports').update({
+          status: $(`[data-review-status="${id}"]`).value,
+          feedback: $(`[data-review-feedback="${id}"]`).value.trim()
+        }).eq('id', id);
+        if (error) throw error;
+        await loadReports();
+        toast('บันทึกผลตรวจแล้ว');
+        $('#review-list').innerHTML = renderReviewReports();
+        // The list intentionally keeps the active search/status/department filters.
+      } catch (err) {
+        console.error(err);
+        toast('บันทึกผลตรวจไม่สำเร็จ: ' + (err.message || ''));
+      } finally {
+        saveBtn.disabled = false;
+      }
     }
   });
 

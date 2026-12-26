@@ -205,6 +205,17 @@ drop policy if exists "admin deletes reports" on public.reports;
 create policy "admin deletes reports" on public.reports
 for delete to authenticated using (public.current_user_role() = 'admin');
 
+-- Table grants are separate from RLS. Supabase's anon/authenticated roles
+-- still need explicit privileges before RLS policies are evaluated.
+grant usage on schema public to anon, authenticated;
+grant select on public.departments to anon;
+grant select, insert, update, delete on public.departments to authenticated;
+grant select, insert, update, delete on public.profiles to authenticated;
+grant select, insert, update, delete on public.logs to authenticated;
+grant select, insert, update, delete on public.reports to authenticated;
+grant execute on function public.current_user_role() to authenticated;
+grant execute on function public.admin_delete_user(uuid) to authenticated;
+
 -- Storage bucket for work-log / profile images (public URLs, random object names).
 insert into storage.buckets (id, name, public)
 values ('internship-files', 'internship-files', true)
