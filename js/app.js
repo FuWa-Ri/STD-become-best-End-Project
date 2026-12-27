@@ -144,9 +144,25 @@ async function enterApp() {
 
 // Auth Controls
 function switchAuthTab(tab) {
+  const card = $('.cinematic-card');
+  const next = $(tab === 'login' ? '#login-panel' : '#register-panel');
+  const changed = next?.classList.contains('hidden');
+  const from = card?.offsetHeight; // วัดก่อนยกเลิก เพื่อให้กดสลับรัวๆ แล้วไม่กระตุก
   $('#login-panel')?.classList.toggle('hidden', tab !== 'login');
   $('#register-panel')?.classList.toggle('hidden', tab !== 'register');
   $$('[data-auth-tab]').forEach(btn => btn.classList.toggle('active', btn.dataset.authTab === tab));
+
+  if (!changed || !card?.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  card.getAnimations().forEach(a => a.cancel());
+  const to = card.offsetHeight;
+  card.animate(
+    [{ height: `${from}px`, overflow: 'hidden' }, { height: `${to}px`, overflow: 'hidden' }],
+    { duration: 350, easing: 'cubic-bezier(.4, 0, .2, 1)' }
+  );
+  next.animate(
+    [{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }],
+    { duration: 250, delay: 100, easing: 'ease-out', fill: 'backwards' }
+  );
 }
 
 function renderDepartmentOptions() {
@@ -157,6 +173,18 @@ function renderDepartmentOptions() {
 $$('[data-auth-tab]').forEach(btn => btn.addEventListener('click', () => switchAuthTab(btn.dataset.authTab)));
 $$('[data-auth-jump]').forEach(btn => btn.addEventListener('click', () => switchAuthTab(btn.dataset.authJump)));
 $('#auth-theme-toggle')?.addEventListener('click', () => setTheme(document.body.classList.contains('light') ? 'dark' : 'light'));
+// ขนาดตัวอักษร: จำค่าที่เลือกไว้ในเครื่อง
+function setFontSize(size) {
+  if (!['100', '112.5', '125'].includes(size)) size = '100';
+  document.documentElement.style.fontSize = `${size}%`;
+  $$('[data-font]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.font === size)));
+  try { localStorage.setItem('std-font-size', size); } catch {}
+}
+$$('[data-font]').forEach(b => b.addEventListener('click', () => setFontSize(b.dataset.font)));
+let savedFontSize = '100';
+try { savedFontSize = localStorage.getItem('std-font-size') || '100'; } catch {}
+setFontSize(savedFontSize);
+
 $('#landing-scroll-top')?.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
 
 // Password Toggle
@@ -375,14 +403,25 @@ const views = {
       const welcome = loggedToday
         ? welcomeCard(user, `บันทึกงานวันนี้แล้ว เหลืออีก ${Math.max(0, targetHours - totalHours)} ชม. ถึงเป้าหมาย ${targetHours} ชม.`, { go: 'reports', label: 'ส่งรายงานประจำสัปดาห์' })
         : welcomeCard(user, 'วันนี้ยังไม่ได้บันทึกงาน ใช้เวลาไม่กี่นาทีเพื่อให้ชั่วโมงสะสมครบถ้วน', { go: 'daily', label: '+ บันทึกงานวันนี้', primary: true });
+      const workplace = `
+        <div class="card workplace-card${user.workplace ? '' : ' is-required'}">
+          ${user.workplace ? `
+            <div class="workplace-header">
+              <div><span class="workplace-tag">สถานที่ฝึกงานปัจจุบัน</span><h3 class="workplace-title">${esc(user.workplace)}</h3></div>
+              <div class="workplace-actions">
+                ${safeUrl(user.workplaceMap) ? `<a href="${esc(safeUrl(user.workplaceMap))}" target="_blank" rel="noopener noreferrer" class="btn btn-small btn-map">เปิดแผนที่ Google Maps ↗</a>` : ''}
+                <button class="btn btn-outline btn-small" data-go="settings">แก้ไขข้อมูล</button>
+              </div>
+            </div>
+          ` : `
+            <div class="workplace-empty">
+              <div><h2>ระบุสถานที่ฝึกงานก่อนเริ่มบันทึก</h2><p>กรอกชื่อบริษัทและลิงก์ Google Maps แล้วจึงลงบันทึกงานประจำวันได้</p></div>
+              <button class="btn btn-primary" data-go="settings">ระบุสถานที่ฝึกงาน</button>
+            </div>
+          `}
+        </div>`;
       return `
-        ${welcome}
-        <div class="stats">
-          <div class="stat"><div class="stat-label">ชั่วโมงฝึกงานสะสม</div><div class="stat-value stat-accent">${totalHours} <span style="font-size:1rem;font-weight:600;color:var(--muted);">/ ${targetHours} ชม.</span></div></div>
-          <div class="stat"><div class="stat-label">บันทึกงานทั้งหมด</div><div class="stat-value">${ownLogs.length} วัน</div></div>
-          <div class="stat"><div class="stat-label">รายงานที่ส่งแล้ว</div><div class="stat-value">${ownReports.length}</div></div>
-          <div class="stat"><div class="stat-label">รอตรวจ / ให้แก้ไข</div><div class="stat-value">${ownReports.filter(r => r.status !== 'approved').length}</div></div>
-        </div>
+        ${user.workplace ? welcome : workplace}
         <div class="summary-grid">
           <div class="card ring-card">
             <h2>ความคืบหน้าชั่วโมงฝึกงาน</h2>
@@ -400,22 +439,7 @@ const views = {
           ${weekBarsCard(ownLogs)}
           ${recentLogsCard(ownLogs, 'บันทึกงานล่าสุด', 'งานที่คุณบันทึกไว้ล่าสุด', false, 'daily')}
         </div>
-        <div class="card workplace-card">
-          ${user.workplace ? `
-            <div class="workplace-header">
-              <div><span class="workplace-tag">สถานที่ฝึกงานปัจจุบัน</span><h3 class="workplace-title">${esc(user.workplace)}</h3></div>
-              <div class="workplace-actions">
-                ${safeUrl(user.workplaceMap) ? `<a href="${esc(safeUrl(user.workplaceMap))}" target="_blank" rel="noopener noreferrer" class="btn btn-small btn-map">เปิดแผนที่ Google Maps ↗</a>` : ''}
-                <button class="btn btn-outline btn-small" data-go="settings">แก้ไขข้อมูล</button>
-              </div>
-            </div>
-          ` : `
-            <div class="workplace-empty">
-              <div><strong>ยังไม่ได้ระบุสถานที่ฝึกงาน</strong><div style="font-size:.78rem;margin-top:2px;">ระบุชื่อบริษัทและลิงก์ Google Maps เพื่อให้อาจารย์ติดตามการฝึกงานได้</div></div>
-              <button class="btn btn-primary btn-small" data-go="settings">+ ระบุสถานที่ฝึกงาน</button>
-            </div>
-          `}
-        </div>
+        ${user.workplace ? workplace : ''}
         <div class="card">
           <div class="card-title-row"><div><h2>สถานะรายงานล่าสุด</h2><p class="card-subtitle">ความเห็นจากอาจารย์จะปรากฏที่นี่</p></div><button class="btn btn-outline btn-small" data-go="reports">ดูรายงานทั้งหมด</button></div>
           ${renderReports(ownReports, false)}
@@ -458,6 +482,12 @@ const views = {
 
   daily() {
     const ownLogs = state.logs.filter(l => l.userId === currentUser().id);
+    if (!currentUser().workplace) return `
+      <div class="card workplace-card is-required"><div class="workplace-empty">
+        <div><h2>ระบุสถานที่ฝึกงานก่อนเริ่มบันทึก</h2><p>กรอกชื่อบริษัทและลิงก์ Google Maps แล้วแบบฟอร์มบันทึกงานจะเปิดให้ใช้</p></div>
+        <button class="btn btn-primary" data-go="settings">ระบุสถานที่ฝึกงาน</button>
+      </div></div>
+      ${ownLogs.length ? `<div class="card"><div class="card-title-row"><div><h2>บันทึกงานของฉัน</h2></div></div>${renderLogs(ownLogs)}</div>` : ''}`;
     return `
       <div class="card">
         <div class="card-title-row"><div><h2>เพิ่มบันทึกการปฏิบัติงาน</h2><p class="card-subtitle">ข้อมูลจะปรากฏในบัญชีของคุณเท่านั้น</p></div></div>
