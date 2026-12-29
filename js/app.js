@@ -28,7 +28,7 @@ const uid = () => crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Mat
 const esc = s => { const d = document.createElement('div'); d.textContent = s ?? ''; return d.innerHTML; };
 const formatDate = d => d ? new Intl.DateTimeFormat('th-TH', { dateStyle: 'medium' }).format(new Date(`${d}T00:00:00`)) : '';
 const safeUrl = u => { try { const r = String(u || '').trim(); return r ? new URL(/^https?:\/\//i.test(r) ? r : `https://${r}`).href : ''; } catch { return ''; } };
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => localISO(new Date());
 const localISO = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const sumHours = ls => ls.reduce((s, l) => s + (Number(l.hours) || 8), 0);
 const currentUser = () => state.profile;
@@ -313,7 +313,8 @@ function renderNav() {
 function renderView() {
   const [title, sub] = pageInfo[activeView];
   $('#page-title').textContent = title; $('#page-subtitle').textContent = sub;
-  $('#content').innerHTML = `<div class="view">${views[activeView]()}</div>`;
+  const followUp = activeView === 'home' && currentUser().role !== 'student' ? followUpHTML() : '';
+  $('#content').innerHTML = `<div class="view">${followUp}${views[activeView]()}</div>`;
   bindView();
 }
 
@@ -489,6 +490,7 @@ const views = {
       </div></div>
       ${ownLogs.length ? `<div class="card"><div class="card-title-row"><div><h2>บันทึกงานของฉัน</h2></div></div>${renderLogs(ownLogs)}</div>` : ''}`;
     return `
+      <div class="card" id="log-calendar">${calendarHTML(ownLogs)}</div>
       <div class="card">
         <div class="card-title-row"><div><h2>เพิ่มบันทึกการปฏิบัติงาน</h2><p class="card-subtitle">ข้อมูลจะปรากฏในบัญชีของคุณเท่านั้น</p></div></div>
         <form id="daily-form">
@@ -508,7 +510,7 @@ const views = {
           <div class="form-actions"><button class="btn btn-primary" type="submit">บันทึกข้อมูล</button></div>
         </form>
       </div>
-      <div class="card"><div class="card-title-row"><div><h2>บันทึกงานของฉัน</h2><p class="card-subtitle">${ownLogs.length} รายการ</p></div></div>${renderLogs(ownLogs)}</div>`;
+      <div class="card"><div class="card-title-row"><div><h2>บันทึกงานของฉัน</h2><p class="card-subtitle">${ownLogs.length} รายการ</p></div><button type="button" class="btn btn-outline btn-small" data-export>ส่งออก PDF</button></div>${renderLogs(ownLogs, false, true)}</div>`;
   },
 
   reports() {
@@ -665,7 +667,7 @@ function renderReviewReports() {
     return (dept === 'all' || stu?.department === dept) && (status === 'all' || r.status === status) && (`${stu?.name || ''} ${stu?.department || ''} ${r.summary} ${r.week}`).toLowerCase().includes(query);
   });
   if (!list.length) return '<div class="empty">ไม่พบรายงานตามเงื่อนไขที่เลือก</div>';
-  return `<div class="list">${list.sort((a, b) => b.submittedAt.localeCompare(a.submittedAt)).map(r => {
+  return `<div class="list">${list.sort((a, b) => (b.status === 'pending') - (a.status === 'pending') || (a.status === 'pending' ? a.submittedAt.localeCompare(b.submittedAt) : b.submittedAt.localeCompare(a.submittedAt))).map(r => {
     const stu = userFor(r.userId);
     return `
       <article class="entry">
@@ -696,7 +698,7 @@ function renderReviewReports() {
   }).join('')}</div>`;
 }
 
-function renderLogs(logs, admin = false) {
+function renderLogs(logs, admin = false, own = false) {
   if (!logs.length) return '<div class="empty">ยังไม่มีบันทึกงานในส่วนนี้</div>';
   return `<div class="list">${[...logs].sort((a, b) => b.date.localeCompare(a.date)).map(l => {
     const user = userFor(l.userId);
@@ -707,7 +709,7 @@ function renderLogs(logs, admin = false) {
           <div class="entry-meta">${admin ? `<strong>${esc(user?.name || 'ไม่พบบัญชี')}</strong><span>•</span>` : ''}<strong>${formatDate(l.date)}</strong><span class="hour-badge">${esc(l.hours || 8)} ชม.</span><span>•</span><span>${esc(l.location)}</span></div>
           <div class="entry-text">${esc(l.detail)}</div>
         </div>
-        ${admin ? `<div class="entry-actions"><button class="btn btn-danger btn-small" data-delete-log="${l.id}">ลบ</button></div>` : ''}
+        ${admin ? `<div class="entry-actions"><button class="btn btn-danger btn-small" data-delete-log="${l.id}">ลบ</button></div>` : own ? `<div class="entry-actions"><button type="button" class="btn btn-outline btn-small" data-edit-log="${l.id}">แก้ไข</button><button type="button" class="btn btn-danger btn-small" data-delete-log="${l.id}">ลบ</button></div>` : ''}
       </article>`;
   }).join('')}</div>`;
 }
@@ -725,7 +727,134 @@ async function uploadImage(file, prefix) {
 const fileToDataUrl = f => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(f); });
 
 // Bind Events
+// ปฏิทินบันทึกงาน
+let calMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+function calendarHTML(logs) {
+  const y = calMonth.getFullYear(), m = calMonth.getMonth(), now = today();
+  const first = logs.map(l => l.date).sort()[0];
+  const hours = {};
+  logs.forEach(l => { hours[l.date] = (hours[l.date] || 0) + (Number(l.hours) || 8); });
+  const cells = Array((new Date(y, m, 1).getDay() + 6) % 7).fill('<span></span>');
+  for (let d = 1; d <= new Date(y, m + 1, 0).getDate(); d++) {
+    const date = new Date(y, m, d), iso = localISO(date);
+    const logged = iso in hours;
+    const missed = !logged && first && iso > first && iso < now && date.getDay() % 6 !== 0;
+    const note = logged ? `${hours[iso]} ชม.` : missed ? 'ยังไม่ลง' : '';
+    cells.push(`<button type="button" class="cal-day${logged ? ' is-logged' : ''}${missed ? ' is-missed' : ''}${iso === now ? ' is-today' : ''}" data-cal-date="${iso}" ${iso > now ? 'disabled' : ''} aria-label="${formatDate(iso)} ${note}"><b>${d}</b><small>${note}</small></button>`);
+  }
+  return `<div class="card-title-row"><div><h2>ปฏิทินบันทึกงาน</h2><p class="card-subtitle">กดวันที่เพื่อลงบันทึกย้อนหลัง</p></div>
+    <div class="cal-nav"><button type="button" class="btn btn-outline btn-small" data-cal-move="-1" aria-label="เดือนก่อน">‹</button><strong>${new Intl.DateTimeFormat('th-TH', { month: 'long', year: 'numeric' }).format(calMonth)}</strong><button type="button" class="btn btn-outline btn-small" data-cal-move="1" aria-label="เดือนถัดไป">›</button></div></div>
+    <div class="cal-grid">${['จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส', 'อา'].map(d => `<em>${d}</em>`).join('')}${cells.join('')}</div>`;
+}
+function bindCalendar() {
+  const box = $('#log-calendar');
+  if (!box) return;
+  const logs = () => state.logs.filter(l => l.userId === currentUser().id);
+  box.onclick = e => {
+    const move = e.target.closest('[data-cal-move]');
+    if (move) {
+      calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() + Number(move.dataset.calMove), 1);
+      box.innerHTML = calendarHTML(logs());
+      return;
+    }
+    const day = e.target.closest('[data-cal-date]');
+    if (!day) return;
+    if (day.classList.contains('is-logged')) return toast(`${formatDate(day.dataset.calDate)} บันทึกแล้ว`);
+    $('#log-date').value = day.dataset.calDate;
+    $('#daily-form').scrollIntoView({ behavior: 'smooth' });
+    $('#log-location').focus({ preventScroll: true });
+  };
+}
+
+// ส่งออกสมุดบันทึก: ใช้หน้าต่างพิมพ์ของเบราว์เซอร์ แล้วเลือก "บันทึกเป็น PDF"
+function printLogbook() {
+  const user = currentUser();
+  const logs = state.logs.filter(l => l.userId === user.id).sort((a, b) => a.date.localeCompare(b.date));
+  if (!logs.length) return toast('ยังไม่มีบันทึกงานให้ส่งออก');
+  $('#print-root')?.remove();
+  const sheet = document.createElement('div');
+  sheet.id = 'print-root';
+  sheet.innerHTML = `<h1>สมุดบันทึกการฝึกงาน</h1>
+    <p><b>ชื่อ - นามสกุล:</b> ${esc(user.name)}<br><b>แผนกวิชา / สาขา:</b> ${esc(user.department || '-')}<br><b>สถานที่ฝึกงาน:</b> ${esc(user.workplace || '-')}<br><b>ช่วงวันที่:</b> ${formatDate(logs[0].date)} ถึง ${formatDate(logs[logs.length - 1].date)}</p>
+    <table><thead><tr><th>ลำดับ</th><th>วันที่</th><th>แผนก / จุดปฏิบัติงาน</th><th>รายละเอียดงาน</th><th>ชั่วโมง</th></tr></thead>
+    <tbody>${logs.map((l, i) => `<tr><td>${i + 1}</td><td>${formatDate(l.date)}</td><td>${esc(l.location)}</td><td>${esc(l.detail)}</td><td>${esc(l.hours || 8)}</td></tr>`).join('')}</tbody></table>
+    <p><b>รวม ${logs.length} รายการ ${sumHours(logs)} ชั่วโมง</b> (เกณฑ์ ${TARGET_HOURS} ชั่วโมง)</p>
+    <div class="signs">${['นักเรียน', 'ผู้ควบคุมการฝึกงาน', 'อาจารย์นิเทศก์'].map(r => `<div>ลงชื่อ ....................................<br>(....................................)<br>${r}</div>`).join('')}</div>`;
+  document.body.appendChild(sheet);
+  window.print();
+}
+
+// แก้ไขบันทึก และเก็บร่างไว้ในเครื่อง
+const DRAFT_FIELDS = ['log-date', 'log-location', 'log-hours', 'log-detail'];
+let editingLogId = null;
+const draftKey = () => `std-log-draft-${currentUser().id}`;
+function clearDraft() { try { localStorage.removeItem(draftKey()); } catch {} }
+function bindLogTools() {
+  const form = $('#daily-form');
+  if (!form) { editingLogId = null; return; }
+  const log = state.logs.find(l => l.id == editingLogId && l.userId === currentUser().id);
+  let values = null;
+  if (log) values = { 'log-date': log.date, 'log-location': log.location, 'log-hours': log.hours, 'log-detail': log.detail };
+  else { editingLogId = null; try { values = JSON.parse(localStorage.getItem(draftKey())); } catch {} }
+  if (values) DRAFT_FIELDS.forEach(id => { if (values[id] !== undefined) $(`#${id}`).value = values[id]; });
+  $$('[data-hours]').forEach(b => b.classList.toggle('active', b.dataset.hours === $('#log-hours').value));
+  const keep = () => {
+    if (editingLogId) return;
+    try { localStorage.setItem(draftKey(), JSON.stringify(Object.fromEntries(DRAFT_FIELDS.map(id => [id, $(`#${id}`).value])))); } catch {}
+  };
+  form.addEventListener('input', keep);
+  form.addEventListener('click', e => { if (e.target.closest('[data-hours]')) setTimeout(keep); });
+  if (log) {
+    form.querySelector('[type=submit]').textContent = 'บันทึกการแก้ไข';
+    form.querySelector('.form-actions').insertAdjacentHTML('afterbegin', '<button type="button" class="btn btn-outline" id="cancel-edit">ยกเลิก</button>');
+    $('#cancel-edit').onclick = () => { editingLogId = null; renderView(); };
+  }
+  $$('[data-edit-log]').forEach(b => b.addEventListener('click', () => {
+    editingLogId = b.dataset.editLog; renderView();
+    $('#daily-form').scrollIntoView({ behavior: 'smooth' });
+  }));
+}
+
+// อาจารย์และแอดมิน: นักเรียนที่ต้องติดตาม และส่งออกสรุปชั่วโมง
+function studentSummary() {
+  return state.profiles.filter(u => u.role === 'student').map(u => {
+    const logs = state.logs.filter(l => l.userId === u.id);
+    const last = logs.map(l => l.date).sort().pop();
+    let gap = 0;
+    if (last) for (const d = new Date(`${last}T00:00:00`); ; ) {
+      d.setDate(d.getDate() + 1);
+      if (localISO(d) >= today()) break;
+      if (d.getDay() % 6 !== 0) gap++;
+    }
+    const pending = state.reports.filter(r => r.userId === u.id && r.status === 'pending').length;
+    const hours = sumHours(logs);
+    const reasons = [];
+    if (!u.workplace) reasons.push('ยังไม่ระบุที่ฝึกงาน');
+    if (!last) reasons.push('ยังไม่เคยบันทึกงาน');
+    else if (gap >= 3 && hours < TARGET_HOURS) reasons.push(`ไม่ได้บันทึก ${gap} วันทำการ`);
+    if (pending) reasons.push(`รายงานรอตรวจ ${pending}`);
+    return { user: u, hours, last, reasons };
+  });
+}
+function followUpHTML() {
+  const list = studentSummary().filter(x => x.reasons.length).sort((a, b) => b.reasons.length - a.reasons.length);
+  return `<div class="card"><div class="card-title-row"><div><h2>นักเรียนที่ต้องติดตาม</h2><p class="card-subtitle">${list.length} คน</p></div><button type="button" class="btn btn-outline btn-small" data-export-summary>ส่งออกสรุปชั่วโมง</button></div>
+    ${list.length ? `<div class="list follow-list">${list.map(x => `<article class="entry"><div class="entry-body"><div class="entry-meta"><strong>${esc(x.user.name)}</strong><span>${esc(x.user.department || '-')}</span><span>${x.hours}/${TARGET_HOURS} ชม.</span></div><div class="entry-text">${esc(x.reasons.join(' · '))}</div></div></article>`).join('')}</div>` : '<div class="empty">ไม่มีนักเรียนที่ต้องติดตาม</div>'}</div>`;
+}
+function exportSummary() {
+  const cell = v => { let t = String(v ?? ''); if (/^[=+\-@]/.test(t)) t = `'${t}`; return `"${t.replace(/"/g, '""')}"`; };
+  const rows = [['ชื่อ - นามสกุล', 'แผนกวิชา', 'สถานที่ฝึกงาน', 'ชั่วโมงสะสม', 'บันทึกล่าสุด', 'ต้องติดตาม'],
+    ...studentSummary().map(x => [x.user.name, x.user.department, x.user.workplace, x.hours, x.last, x.reasons.join(' / ')])];
+  const url = URL.createObjectURL(new Blob(['\ufeff' + rows.map(r => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
+  const a = Object.assign(document.createElement('a'), { href: url, download: `internship-hours-${today()}.csv` });
+  a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function bindView() {
+  bindLogTools();
+  $$('[data-export-summary]').forEach(b => b.addEventListener('click', exportSummary));
+  bindCalendar();
+  $$('[data-export]').forEach(b => b.addEventListener('click', printLogbook));
   $$('[data-go]').forEach(btn => btn.addEventListener('click', () => { activeView = btn.dataset.go; renderNav(); renderView(); }));
 
   // Profile Form
@@ -816,15 +945,20 @@ function bindView() {
     try {
       let imageUrl = null;
       if (file) imageUrl = await uploadImage(file, 'log');
-      const { error } = await db.from('logs').insert({
-        user_id: currentUser().id,
+      const row = {
         date: $('#log-date').value,
         hours,
         location: $('#log-location').value.trim(),
-        detail: $('#log-detail').value.trim(),
-        image_url: imageUrl
-      });
+        detail: $('#log-detail').value.trim()
+      };
+      if (imageUrl) row.image_url = imageUrl; // ไม่เลือกรูปใหม่ ให้คงรูปเดิม
+      const { data, error } = editingLogId
+        ? await db.from('logs').update(row).eq('id', editingLogId).select()
+        : await db.from('logs').insert({ ...row, user_id: currentUser().id }).select();
       if (error) throw error;
+      if (!data?.length) throw new Error('ไม่มีสิทธิ์แก้ไขรายการนี้');
+      if (!editingLogId) clearDraft();
+      editingLogId = null;
       await refreshData(); toast('บันทึกงานเรียบร้อยแล้ว'); activeView = 'home'; renderNav(); renderView();
     } catch (err) {
       console.error(err); toast('บันทึกไม่สำเร็จ: ' + (err.message || ''));
@@ -892,8 +1026,8 @@ function bindView() {
   // Delete Actions
   $$('[data-delete-log]').forEach(b => b.addEventListener('click', async () => {
     if (!confirm('ต้องการลบบันทึกงานนี้หรือไม่?')) return;
-    const { error } = await db.from('logs').delete().eq('id', b.dataset.deleteLog);
-    if (error) return toast('ลบไม่สำเร็จ: ' + error.message);
+    const { data, error } = await db.from('logs').delete().eq('id', b.dataset.deleteLog).select();
+    if (error || !data?.length) return toast('ลบไม่สำเร็จ: ' + (error?.message || 'ไม่มีสิทธิ์ลบรายการนี้'));
     await refreshData(); toast('ลบบันทึกงานเรียบร้อยแล้ว'); renderView();
   }));
   $$('[data-delete-report]').forEach(b => b.addEventListener('click', async () => {
