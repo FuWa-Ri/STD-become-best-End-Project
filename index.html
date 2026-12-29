@@ -60,6 +60,23 @@
               </div>
             </div>
             <button class="footer-glass-pill submit-pill btn-block" type="submit"><span>เข้าสู่ระบบ</span></button>
+            <button type="button" class="text-link" data-auth-jump-to="forgot">ลืมรหัสผ่าน?</button>
+          </form>
+        </div>
+        <div id="forgot-panel" class="hidden">
+          <form id="forgot-form" class="form-grid">
+            <p class="panel-intro">กรอกอีเมลที่ใช้สมัคร เราจะส่งลิงก์ตั้งรหัสผ่านใหม่ให้</p>
+            <div class="field-group"><label for="forgot-email">อีเมล</label><input id="forgot-email" class="input" type="email" required autocomplete="email" placeholder="name@example.com"></div>
+            <button class="footer-glass-pill submit-pill btn-block" type="submit"><span>ส่งลิงก์ตั้งรหัสใหม่</span></button>
+            <button type="button" class="text-link" data-auth-jump-to="login">กลับไปเข้าสู่ระบบ</button>
+          </form>
+        </div>
+        <div id="reset-panel" class="hidden">
+          <form id="reset-form" class="form-grid">
+            <p class="panel-intro">ตั้งรหัสผ่านใหม่ อย่างน้อย 6 ตัวอักษร</p>
+            <div class="field-group"><label for="reset-password">รหัสผ่านใหม่</label><input id="reset-password" class="input" type="password" minlength="6" required autocomplete="new-password"></div>
+            <div class="field-group"><label for="reset-confirm">ยืนยันรหัสผ่านใหม่</label><input id="reset-confirm" class="input" type="password" minlength="6" required autocomplete="new-password"></div>
+            <button class="footer-glass-pill submit-pill btn-block" type="submit"><span>บันทึกรหัสผ่านใหม่</span></button>
           </form>
         </div>
         <div id="register-panel" class="hidden">

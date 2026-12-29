@@ -7,6 +7,9 @@ const BUCKET = 'internship-files';
 const TARGET_HOURS = 320;
 
 const cfg = window.STD_SUPABASE_CONFIG || {};
+// ต้องอ่าน URL ก่อนที่ Supabase จะล้างค่าในลิงก์จากอีเมล
+let isRecovery = /[?&]recovery=1|type=recovery/.test(location.search + location.hash);
+const linkFailed = /error_code=|error=access_denied/.test(location.search + location.hash);
 const db = window.supabase.createClient(cfg.url, cfg.publishableKey, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
 });
@@ -149,11 +152,11 @@ async function enterApp() {
 // Auth Controls
 function switchAuthTab(tab) {
   const card = $('.cinematic-card');
-  const next = $(tab === 'login' ? '#login-panel' : '#register-panel');
+  const next = $(`#${tab}-panel`);
   const changed = next?.classList.contains('hidden');
   const from = card?.offsetHeight; // วัดก่อนยกเลิก เพื่อให้กดสลับรัวๆ แล้วไม่กระตุก
-  $('#login-panel')?.classList.toggle('hidden', tab !== 'login');
-  $('#register-panel')?.classList.toggle('hidden', tab !== 'register');
+  ['login', 'register', 'forgot', 'reset'].forEach(name => $(`#${name}-panel`)?.classList.toggle('hidden', tab !== name));
+  $('.auth-tabs')?.classList.toggle('hidden', tab === 'reset');
   $$('[data-auth-tab]').forEach(btn => btn.classList.toggle('active', btn.dataset.authTab === tab));
 
   if (!changed || !card?.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -228,6 +231,40 @@ $('#login-form').addEventListener('submit', async e => {
   if (error) return toast('อีเมลหรือรหัสผ่านไม่ถูกต้อง');
   rememberEmail(email);
   await enterApp();
+});
+
+// ลืมรหัสผ่าน
+$$('[data-auth-jump-to]').forEach(b => b.addEventListener('click', () => {
+  if (b.dataset.authJumpTo === 'forgot') $('#forgot-email').value = $('#login-email').value;
+  switchAuthTab(b.dataset.authJumpTo);
+}));
+$('#forgot-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const btn = e.target.querySelector('[type=submit]');
+  btn.disabled = true;
+  const { error } = await db.auth.resetPasswordForEmail($('#forgot-email').value.trim().toLowerCase(), {
+    redirectTo: `${location.origin}${location.pathname}?recovery=1`
+  });
+  btn.disabled = false;
+  if (error) { console.error(error); return toast('ส่งอีเมลไม่สำเร็จ กรุณารอสักครู่แล้วลองใหม่', 6000); }
+  toast('ถ้าอีเมลนี้มีบัญชี ระบบจะส่งลิงก์ให้ กรุณาตรวจกล่องจดหมายและจดหมายขยะ', 8000);
+  switchAuthTab('login');
+});
+$('#reset-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const password = $('#reset-password').value;
+  if (password !== $('#reset-confirm').value) return toast('รหัสผ่านทั้งสองช่องไม่ตรงกัน');
+  const btn = e.target.querySelector('[type=submit]');
+  btn.disabled = true;
+  const { error } = await db.auth.updateUser({ password });
+  btn.disabled = false;
+  if (error) { console.error(error); return toast('เปลี่ยนรหัสผ่านไม่สำเร็จ ลองใช้รหัสอื่นหรือขอลิงก์ใหม่', 6000); }
+  isRecovery = false;
+  history.replaceState(null, '', location.pathname);
+  e.target.reset();
+  await db.auth.signOut();
+  switchAuthTab('login');
+  toast('ตั้งรหัสผ่านใหม่แล้ว กรุณาเข้าสู่ระบบ', 6000);
 });
 
 $('#register-form').addEventListener('submit', async e => {
@@ -1195,7 +1232,7 @@ async function boot() {
   });
 
   const { data: { session } } = await db.auth.getSession();
-  if (session?.user) {
+  if (session?.user && !isRecovery) {
     await enterApp();
   } else {
     showAuth();
@@ -1203,7 +1240,9 @@ async function boot() {
 
   initMagneticButtons();
   initParallax();
-  switchAuthTab('login');
+  if (isRecovery && session?.user) switchAuthTab('reset');
+  else if (isRecovery || linkFailed) { switchAuthTab('forgot'); toast('ลิงก์หมดอายุหรือใช้ไปแล้ว กรุณาขอลิงก์ใหม่', 8000); }
+  else switchAuthTab('login');
 }
 
 boot();
