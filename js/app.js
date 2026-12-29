@@ -30,7 +30,11 @@ const formatDate = d => d ? new Intl.DateTimeFormat('th-TH', { dateStyle: 'mediu
 const safeUrl = u => { try { const r = String(u || '').trim(); return r ? new URL(/^https?:\/\//i.test(r) ? r : `https://${r}`).href : ''; } catch { return ''; } };
 const today = () => localISO(new Date());
 const localISO = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-const sumHours = ls => ls.reduce((s, l) => s + (Number(l.hours) || 8), 0);
+// การลาเก็บในตาราง logs เดิม: ชั่วโมงเป็น 0 และช่องแผนกเป็นประเภทการลา
+const LEAVE_TYPES = ['ลาป่วย', 'ลากิจ'];
+const isLeave = l => LEAVE_TYPES.includes(l.location) && !Number(l.hours);
+const hoursOf = l => isLeave(l) ? 0 : Number(l.hours) || 8;
+const sumHours = ls => ls.reduce((s, l) => s + hoursOf(l), 0);
 const currentUser = () => state.profile;
 const departments = () => state.departments;
 const userFor = id => state.profiles.find(u => u.id === id);
@@ -387,7 +391,7 @@ function recentLogsCard(logs, title, subtitle, showName, go) {
   return `<div class="card">
     <div class="card-title-row"><div><h2>${title}</h2><p class="card-subtitle">${subtitle}</p></div>${go ? `<button class="btn btn-outline btn-small" data-go="${go}">ดูทั้งหมด</button>` : ''}</div>
     ${rows.length ? `<ul class="mini-list">${rows.map(l => `<li>
-      <div class="mini-head"><strong>${formatDate(l.date)}</strong><span class="hour-badge">${esc(l.hours || 8)} ชม.</span>${showName ? `<span class="mini-who">${esc(userFor(l.userId)?.name || '')}</span>` : ''}</div>
+      <div class="mini-head"><strong>${formatDate(l.date)}</strong><span class="hour-badge">${isLeave(l) ? esc(l.location) : `${esc(hoursOf(l))} ชม.`}</span>${showName ? `<span class="mini-who">${esc(userFor(l.userId)?.name || '')}</span>` : ''}</div>
       <p>${esc(String(l.detail || '').slice(0, 110))}${String(l.detail || '').length > 110 ? '…' : ''}</p></li>`).join('')}</ul>` : '<div class="empty">ยังไม่มีบันทึกงาน</div>'}
   </div>`;
 }
@@ -430,7 +434,7 @@ const views = {
               ${ringChart([{ value: Math.min(totalHours, targetHours), cls: 'seg-primary' }], targetHours, percent + '%', `${totalHours} / ${targetHours} ชม.`, `ชั่วโมงฝึกงานสะสม ${totalHours} จาก ${targetHours} ชั่วโมง คิดเป็น ${percent} เปอร์เซ็นต์`)}
               <div class="ring-side">
                 ${ringLegend([{ cls: 'seg-primary', label: 'สะสมแล้ว', value: totalHours + ' ชม.' }, { cls: 'seg-track', label: 'คงเหลือ', value: Math.max(0, targetHours - totalHours) + ' ชม.' }])}
-                <p class="ring-note">บันทึกแล้ว ${ownLogs.length} วัน</p>
+                <p class="ring-note">ฝึกงาน ${ownLogs.filter(l => !isLeave(l)).length} วัน · ลา ${ownLogs.filter(isLeave).length} วัน</p>
               </div>
             </div>
           </div>
@@ -494,11 +498,12 @@ const views = {
       <div class="card">
         <div class="card-title-row"><div><h2>เพิ่มบันทึกการปฏิบัติงาน</h2><p class="card-subtitle">ข้อมูลจะปรากฏในบัญชีของคุณเท่านั้น</p></div></div>
         <form id="daily-form">
+          <fieldset class="log-type"><legend>ประเภท</legend>${['มาฝึกงาน', ...LEAVE_TYPES].map((t, i) => `<label><input type="radio" name="log-type" value="${i ? t : ''}" ${i ? '' : 'checked'}><span>${t}</span></label>`).join('')}</fieldset>
           <div class="two-col">
             <div><label for="log-date">วันที่ปฏิบัติงาน <span class="required">*</span></label><input id="log-date" class="input" type="date" required value="${today()}"></div>
             <div><label for="log-location">แผนก / จุดที่ปฏิบัติงาน <span class="required">*</span></label><input id="log-location" class="input" maxlength="120" required placeholder="เช่น แผนกเทคโนโลยีสารสนเทศ"></div>
           </div>
-          <div style="margin-top:15px">
+          <div id="hours-field" style="margin-top:15px">
             <label for="log-hours">วันนี้ฝึกงานกี่ชั่วโมง? <span class="required">*</span></label>
             <div class="hours-selector">
               <div class="hour-chips">${[4, 6, 7, 8, 9].map(h => `<button class="hour-chip ${h === 8 ? 'active' : ''}" type="button" data-hours="${h}">${h} ชม.</button>`).join('')}</div>
@@ -706,7 +711,7 @@ function renderLogs(logs, admin = false, own = false) {
       <article class="entry">
         <div class="entry-photo">${l.image ? `<img src="${esc(l.image)}" alt="รูปภาพ" data-lightbox="${l.id}">` : 'ไม่มีรูป'}</div>
         <div class="entry-body">
-          <div class="entry-meta">${admin ? `<strong>${esc(user?.name || 'ไม่พบบัญชี')}</strong><span>•</span>` : ''}<strong>${formatDate(l.date)}</strong><span class="hour-badge">${esc(l.hours || 8)} ชม.</span><span>•</span><span>${esc(l.location)}</span></div>
+          <div class="entry-meta">${admin ? `<strong>${esc(user?.name || 'ไม่พบบัญชี')}</strong><span>•</span>` : ''}<strong>${formatDate(l.date)}</strong><span class="hour-badge">${isLeave(l) ? esc(l.location) : `${esc(hoursOf(l))} ชม.`}</span>${isLeave(l) ? '' : `<span>•</span><span>${esc(l.location)}</span>`}</div>
           <div class="entry-text">${esc(l.detail)}</div>
         </div>
         ${admin ? `<div class="entry-actions"><button class="btn btn-danger btn-small" data-delete-log="${l.id}">ลบ</button></div>` : own ? `<div class="entry-actions"><button type="button" class="btn btn-outline btn-small" data-edit-log="${l.id}">แก้ไข</button><button type="button" class="btn btn-danger btn-small" data-delete-log="${l.id}">ลบ</button></div>` : ''}
@@ -733,14 +738,15 @@ function calendarHTML(logs) {
   const y = calMonth.getFullYear(), m = calMonth.getMonth(), now = today();
   const first = logs.map(l => l.date).sort()[0];
   const hours = {};
-  logs.forEach(l => { hours[l.date] = (hours[l.date] || 0) + (Number(l.hours) || 8); });
+  const leaves = {};
+  logs.forEach(l => { hours[l.date] = (hours[l.date] || 0) + hoursOf(l); if (isLeave(l)) leaves[l.date] = l.location; });
   const cells = Array((new Date(y, m, 1).getDay() + 6) % 7).fill('<span></span>');
   for (let d = 1; d <= new Date(y, m + 1, 0).getDate(); d++) {
     const date = new Date(y, m, d), iso = localISO(date);
     const logged = iso in hours;
     const missed = !logged && first && iso > first && iso < now && date.getDay() % 6 !== 0;
-    const note = logged ? `${hours[iso]} ชม.` : missed ? 'ยังไม่ลง' : '';
-    cells.push(`<button type="button" class="cal-day${logged ? ' is-logged' : ''}${missed ? ' is-missed' : ''}${iso === now ? ' is-today' : ''}" data-cal-date="${iso}" ${iso > now ? 'disabled' : ''} aria-label="${formatDate(iso)} ${note}"><b>${d}</b><small>${note}</small></button>`);
+    const note = leaves[iso] && !hours[iso] ? leaves[iso] : logged ? `${hours[iso]} ชม.` : missed ? 'ยังไม่ลง' : '';
+    cells.push(`<button type="button" class="cal-day${logged ? ' is-logged' : ''}${leaves[iso] && !hours[iso] ? ' is-leave' : ''}${missed ? ' is-missed' : ''}${iso === now ? ' is-today' : ''}" data-cal-date="${iso}" ${iso > now ? 'disabled' : ''} aria-label="${formatDate(iso)} ${note}"><b>${d}</b><small>${note}</small></button>`);
   }
   return `<div class="card-title-row"><div><h2>ปฏิทินบันทึกงาน</h2><p class="card-subtitle">กดวันที่เพื่อลงบันทึกย้อนหลัง</p></div>
     <div class="cal-nav"><button type="button" class="btn btn-outline btn-small" data-cal-move="-1" aria-label="เดือนก่อน">‹</button><strong>${new Intl.DateTimeFormat('th-TH', { month: 'long', year: 'numeric' }).format(calMonth)}</strong><button type="button" class="btn btn-outline btn-small" data-cal-move="1" aria-label="เดือนถัดไป">›</button></div></div>
@@ -777,8 +783,8 @@ function printLogbook() {
   sheet.innerHTML = `<h1>สมุดบันทึกการฝึกงาน</h1>
     <p><b>ชื่อ - นามสกุล:</b> ${esc(user.name)}<br><b>แผนกวิชา / สาขา:</b> ${esc(user.department || '-')}<br><b>สถานที่ฝึกงาน:</b> ${esc(user.workplace || '-')}<br><b>ช่วงวันที่:</b> ${formatDate(logs[0].date)} ถึง ${formatDate(logs[logs.length - 1].date)}</p>
     <table><thead><tr><th>ลำดับ</th><th>วันที่</th><th>แผนก / จุดปฏิบัติงาน</th><th>รายละเอียดงาน</th><th>ชั่วโมง</th></tr></thead>
-    <tbody>${logs.map((l, i) => `<tr><td>${i + 1}</td><td>${formatDate(l.date)}</td><td>${esc(l.location)}</td><td>${esc(l.detail)}</td><td>${esc(l.hours || 8)}</td></tr>`).join('')}</tbody></table>
-    <p><b>รวม ${logs.length} รายการ ${sumHours(logs)} ชั่วโมง</b> (เกณฑ์ ${TARGET_HOURS} ชั่วโมง)</p>
+    <tbody>${logs.map((l, i) => `<tr><td>${i + 1}</td><td>${formatDate(l.date)}</td><td>${esc(l.location)}</td><td>${esc(l.detail)}</td><td>${esc(hoursOf(l))}</td></tr>`).join('')}</tbody></table>
+    <p><b>รวม ${logs.length} รายการ ${sumHours(logs)} ชั่วโมง</b> (เกณฑ์ ${TARGET_HOURS} ชั่วโมง) · ${LEAVE_TYPES.map(t => `${t} ${logs.filter(l => isLeave(l) && l.location === t).length} วัน`).join(' · ')}</p>
     <div class="signs">${['นักเรียน', 'ผู้ควบคุมการฝึกงาน', 'อาจารย์นิเทศก์'].map(r => `<div>ลงชื่อ ....................................<br>(....................................)<br>${r}</div>`).join('')}</div>`;
   document.body.appendChild(sheet);
   window.print();
@@ -796,11 +802,21 @@ function bindLogTools() {
   let values = null;
   if (log) values = { 'log-date': log.date, 'log-location': log.location, 'log-hours': log.hours, 'log-detail': log.detail };
   else { editingLogId = null; try { values = JSON.parse(localStorage.getItem(draftKey())); } catch {} }
+  const setType = type => {
+    form.querySelector(`[name="log-type"][value="${type}"]`).checked = true;
+    $('#log-location').parentElement.hidden = $('#hours-field').hidden = !!type;
+    $('#log-location').disabled = $('#log-hours').disabled = !!type;
+    $('label[for="log-detail"]').textContent = type ? `เหตุผลการ${type} *` : 'รายละเอียดงานที่ปฏิบัติ *';
+    $('#log-detail').placeholder = type ? 'ระบุเหตุผลสั้นๆ' : 'อธิบายงานที่รับผิดชอบ สิ่งที่ได้เรียนรู้ หรือปัญหาที่พบ...';
+  };
   if (values) DRAFT_FIELDS.forEach(id => { if (values[id] !== undefined) $(`#${id}`).value = values[id]; });
   $$('[data-hours]').forEach(b => b.classList.toggle('active', b.dataset.hours === $('#log-hours').value));
+  if (log && isLeave(log)) { $('#log-location').value = ''; $('#log-hours').value = 8; }
+  setType(log ? (isLeave(log) ? log.location : '') : values?.type || '');
+  form.querySelectorAll('[name="log-type"]').forEach(r => r.addEventListener('change', () => setType(r.value)));
   const keep = () => {
     if (editingLogId) return;
-    try { localStorage.setItem(draftKey(), JSON.stringify(Object.fromEntries(DRAFT_FIELDS.map(id => [id, $(`#${id}`).value])))); } catch {}
+    try { localStorage.setItem(draftKey(), JSON.stringify({ ...Object.fromEntries(DRAFT_FIELDS.map(id => [id, $(`#${id}`).value])), type: form.querySelector('[name="log-type"]:checked').value })); } catch {}
   };
   form.addEventListener('input', keep);
   form.addEventListener('click', e => { if (e.target.closest('[data-hours]')) setTimeout(keep); });
@@ -936,8 +952,9 @@ function bindView() {
   }));
   $('#daily-form')?.addEventListener('submit', async e => {
     e.preventDefault();
-    const hours = Number($('#log-hours').value);
-    if (!hours || hours < 0.5 || hours > 24) return toast('กรุณากรอกชั่วโมงระหว่าง 0.5 - 24');
+    const leave = $('#daily-form [name="log-type"]:checked').value;
+    const hours = leave ? 0 : Number($('#log-hours').value);
+    if (!leave && (!hours || hours < 0.5 || hours > 24)) return toast('กรุณากรอกชั่วโมงระหว่าง 0.5 - 24');
     const file = $('#log-image').files[0];
     if (file && file.size > 10 * 1024 * 1024) return toast('ไฟล์ต้องไม่เกิน 10 MB');
     const btn = e.submitter || $('#daily-form button[type=submit]');
@@ -948,7 +965,7 @@ function bindView() {
       const row = {
         date: $('#log-date').value,
         hours,
-        location: $('#log-location').value.trim(),
+        location: leave || $('#log-location').value.trim(),
         detail: $('#log-detail').value.trim()
       };
       if (imageUrl) row.image_url = imageUrl; // ไม่เลือกรูปใหม่ ให้คงรูปเดิม
