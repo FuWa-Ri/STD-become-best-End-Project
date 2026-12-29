@@ -111,7 +111,7 @@ async function loadData() {
   await loadDepartments();
   await loadProfiles();
   if (!state.profile) return;
-  await Promise.all([loadLogs(), loadReports()]);
+  await Promise.all([loadLogs(), loadReports(), loadPeriod()]);
 }
 
 async function refreshData() {
@@ -402,11 +402,11 @@ const views = {
     const user = currentUser(), logs = state.logs, reports = state.reports;
     const ownLogs = logs.filter(l => l.userId === user.id), ownReports = reports.filter(r => r.userId === user.id);
     if (user.role === 'student') {
-      const totalHours = sumHours(ownLogs), targetHours = TARGET_HOURS;
-      const percent = Math.min(100, Math.round((totalHours / targetHours) * 100));
+      const totalHours = sumHours(ownLogs), passHours = targetHours();
+      const percent = Math.min(100, Math.round((totalHours / passHours) * 100));
       const loggedToday = ownLogs.some(l => l.date === localISO(new Date()));
       const welcome = loggedToday
-        ? welcomeCard(user, `บันทึกงานวันนี้แล้ว เหลืออีก ${Math.max(0, targetHours - totalHours)} ชม. ถึงเป้าหมาย ${targetHours} ชม.`, { go: 'reports', label: 'ส่งรายงานประจำสัปดาห์' })
+        ? welcomeCard(user, `บันทึกงานวันนี้แล้ว เหลืออีก ${Math.max(0, passHours - totalHours)} ชม. ถึงเป้าหมาย ${passHours} ชม.`, { go: 'reports', label: 'ส่งรายงานประจำสัปดาห์' })
         : welcomeCard(user, 'วันนี้ยังไม่ได้บันทึกงาน ใช้เวลาไม่กี่นาทีเพื่อให้ชั่วโมงสะสมครบถ้วน', { go: 'daily', label: '+ บันทึกงานวันนี้', primary: true });
       const workplace = `
         <div class="card workplace-card${user.workplace ? '' : ' is-required'}">
@@ -427,13 +427,15 @@ const views = {
         </div>`;
       return `
         ${user.workplace ? welcome : workplace}
+        ${periodCardHTML()}
         <div class="summary-grid">
-          <div class="card ring-card">
+          <div class="card ring-card${period().start && period().end ? '' : ' is-locked'}">
+            ${period().start && period().end ? '' : '<div class="lock-note" role="note"><strong>ล็อกอยู่</strong><span>ระบุวันที่เริ่ม/สิ้นสุดการฝึกงานด้านบนก่อน</span></div>'}
             <h2>ความคืบหน้าชั่วโมงฝึกงาน</h2>
             <div class="ring-body">
-              ${ringChart([{ value: Math.min(totalHours, targetHours), cls: 'seg-primary' }], targetHours, percent + '%', `${totalHours} / ${targetHours} ชม.`, `ชั่วโมงฝึกงานสะสม ${totalHours} จาก ${targetHours} ชั่วโมง คิดเป็น ${percent} เปอร์เซ็นต์`)}
+              ${ringChart([{ value: Math.min(totalHours, passHours), cls: 'seg-primary' }], passHours, percent + '%', `${totalHours} / ${passHours} ชม.`, `ชั่วโมงฝึกงานสะสม ${totalHours} จาก ${passHours} ชั่วโมง คิดเป็น ${percent} เปอร์เซ็นต์`)}
               <div class="ring-side">
-                ${ringLegend([{ cls: 'seg-primary', label: 'สะสมแล้ว', value: totalHours + ' ชม.' }, { cls: 'seg-track', label: 'คงเหลือ', value: Math.max(0, targetHours - totalHours) + ' ชม.' }])}
+                ${ringLegend([{ cls: 'seg-primary', label: 'สะสมแล้ว', value: totalHours + ' ชม.' }, { cls: 'seg-track', label: 'คงเหลือ', value: Math.max(0, passHours - totalHours) + ' ชม.' }])}
                 <p class="ring-note">ฝึกงาน ${ownLogs.filter(l => !isLeave(l)).length} วัน · ลา ${ownLogs.filter(isLeave).length} วัน</p>
               </div>
             </div>
@@ -744,7 +746,8 @@ function calendarHTML(logs) {
   for (let d = 1; d <= new Date(y, m + 1, 0).getDate(); d++) {
     const date = new Date(y, m, d), iso = localISO(date);
     const logged = iso in hours;
-    const missed = !logged && first && iso > first && iso < now && date.getDay() % 6 !== 0;
+    const { start, end } = period();
+    const missed = !logged && (start ? iso >= start : first && iso > first) && (!end || iso <= end) && iso < now && date.getDay() % 6 !== 0;
     const note = leaves[iso] && !hours[iso] ? leaves[iso] : logged ? `${hours[iso]} ชม.` : missed ? 'ยังไม่ลง' : '';
     cells.push(`<button type="button" class="cal-day${logged ? ' is-logged' : ''}${leaves[iso] && !hours[iso] ? ' is-leave' : ''}${missed ? ' is-missed' : ''}${iso === now ? ' is-today' : ''}" data-cal-date="${iso}" ${iso > now ? 'disabled' : ''} aria-label="${formatDate(iso)} ${note}"><b>${d}</b><small>${note}</small></button>`);
   }
@@ -781,10 +784,10 @@ function printLogbook() {
   const sheet = document.createElement('div');
   sheet.id = 'print-root';
   sheet.innerHTML = `<h1>สมุดบันทึกการฝึกงาน</h1>
-    <p><b>ชื่อ - นามสกุล:</b> ${esc(user.name)}<br><b>แผนกวิชา / สาขา:</b> ${esc(user.department || '-')}<br><b>สถานที่ฝึกงาน:</b> ${esc(user.workplace || '-')}<br><b>ช่วงวันที่:</b> ${formatDate(logs[0].date)} ถึง ${formatDate(logs[logs.length - 1].date)}</p>
+    <p><b>ชื่อ - นามสกุล:</b> ${esc(user.name)}<br><b>แผนกวิชา / สาขา:</b> ${esc(user.department || '-')}<br><b>สถานที่ฝึกงาน:</b> ${esc(user.workplace || '-')}<br><b>ช่วงฝึกงาน:</b> ${period().start ? `${formatDate(period().start)} ถึง ${formatDate(period().end)}` : '-'}<br><b>ช่วงวันที่บันทึก:</b> ${formatDate(logs[0].date)} ถึง ${formatDate(logs[logs.length - 1].date)}</p>
     <table><thead><tr><th>ลำดับ</th><th>วันที่</th><th>แผนก / จุดปฏิบัติงาน</th><th>รายละเอียดงาน</th><th>ชั่วโมง</th></tr></thead>
     <tbody>${logs.map((l, i) => `<tr><td>${i + 1}</td><td>${formatDate(l.date)}</td><td>${esc(l.location)}</td><td>${esc(l.detail)}</td><td>${esc(hoursOf(l))}</td></tr>`).join('')}</tbody></table>
-    <p><b>รวม ${logs.length} รายการ ${sumHours(logs)} ชั่วโมง</b> (เกณฑ์ ${TARGET_HOURS} ชั่วโมง) · ${LEAVE_TYPES.map(t => `${t} ${logs.filter(l => isLeave(l) && l.location === t).length} วัน`).join(' · ')}</p>
+    <p><b>รวม ${logs.length} รายการ ${sumHours(logs)} ชั่วโมง</b> (ชั่วโมงเต็ม ${targetHours()} ชั่วโมง) · ${LEAVE_TYPES.map(t => `${t} ${logs.filter(l => isLeave(l) && l.location === t).length} วัน`).join(' · ')}</p>
     <div class="signs">${['นักเรียน', 'ผู้ควบคุมการฝึกงาน', 'อาจารย์นิเทศก์'].map(r => `<div>ลงชื่อ ....................................<br>(....................................)<br>${r}</div>`).join('')}</div>`;
   document.body.appendChild(sheet);
   window.print();
@@ -866,7 +869,70 @@ function exportSummary() {
   a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+// ช่วงฝึกงาน: เก็บใน user_metadata ของบัญชี ไม่ต้องเพิ่มตาราง
+let editingPeriod = false;
+const period = () => state.intern?.userId === currentUser().id ? state.intern : {};
+async function loadPeriod() {
+  try {
+    const { data } = await db.auth.getUser();
+    const m = data?.user?.user_metadata || {};
+    state.intern = { userId: data?.user?.id, start: m.intern_start || '', end: m.intern_end || '' };
+  } catch (err) { console.error(err); }
+}
+// เกณฑ์ผ่าน: ชั่วโมงเต็ม = วันจันทร์–ศุกร์ในช่วง x 8 และต้องมาฝึกมากกว่า 75% ของจำนวนวัน
+const HOURS_PER_DAY = 8;
+const PASS_RATE = 0.75;
+function workdays(start, end) {
+  let n = 0;
+  for (const d = new Date(`${start}T00:00:00`); localISO(d) <= end; d.setDate(d.getDate() + 1)) if (d.getDay() % 6 !== 0) n++;
+  return n;
+}
+function targetHours() {
+  const { start, end } = period();
+  return start && end ? workdays(start, end) * HOURS_PER_DAY : TARGET_HOURS;
+}
+function estimateHTML(start, end) {
+  const total = workdays(start, end);
+  const need = Math.floor(total * PASS_RATE) + 1;
+  const worked = new Set(state.logs.filter(l => l.userId === currentUser().id && !isLeave(l) && l.date >= start && l.date <= end).map(l => l.date)).size;
+  const percent = total ? Math.min(100, Math.floor(worked / total * 100)) : 0;
+  const verdict = total && worked >= need ? 'ผ่านเกณฑ์แล้ว' : today() > end ? 'ยังไม่ผ่านเกณฑ์' : `ขาดอีก ${need - worked} วัน`;
+  return `<div class="estimate"><div><span>ชั่วโมงเต็มทั้งช่วง</span><strong>${total * HOURS_PER_DAY} ชม. (${total} วัน)</strong></div><div><span>มาฝึกแล้ว</span><strong>${worked} จาก ${total} วัน (${percent}%)</strong></div><div><span>ต้องมามากกว่า 75% คืออย่างน้อย ${need} วัน</span><strong>${verdict}</strong></div></div>
+    <p class="card-subtitle">นับวันจากบันทึกที่ลงแล้ว วันลาไม่นับเป็นวันมาฝึก และยังไม่หักวันหยุดนักขัตฤกษ์</p>`;
+}
+function periodCardHTML() {
+  const { start, end } = period();
+  if (!start || !end || editingPeriod) return `<div class="card period-card"><div class="card-title-row"><div><h2>ระบุวันที่เริ่ม/สิ้นสุดการฝึกงาน</h2><p class="card-subtitle">เลือกจากปุ่มปฏิทินในช่องวันที่</p></div></div>
+    <form id="period-form" class="period-form"><div><label for="intern-start">วันที่เริ่มฝึกงาน</label><input id="intern-start" class="input" type="date" required value="${esc(start)}"><small class="date-th" data-for="intern-start">${formatDate(start)}</small></div><div><label for="intern-end">วันที่สิ้นสุดการฝึกงาน</label><input id="intern-end" class="input" type="date" required value="${esc(end)}"><small class="date-th" data-for="intern-end">${formatDate(end)}</small></div>
+    <button class="btn btn-primary" type="submit">บันทึก</button>${start ? '<button class="btn btn-outline" type="button" id="period-cancel">ยกเลิก</button>' : ''}</form></div>`;
+  const now = today();
+  let left = 0;
+  for (const d = new Date(`${now > start ? now : start}T00:00:00`); localISO(d) <= end; d.setDate(d.getDate() + 1)) if (d.getDay() % 6 !== 0) left++;
+  const status = now > end ? 'ครบช่วงฝึกงานแล้ว' : `${now < start ? 'ยังไม่เริ่ม · ' : ''}เหลือ ${left} วันจันทร์–ศุกร์`;
+  return `<div class="card period-card"><div class="card-title-row"><div><h2>วันที่เริ่ม/สิ้นสุดการฝึกงาน</h2><p class="card-subtitle">${formatDate(start)} ถึง ${formatDate(end)} · ${status}</p></div><button type="button" class="btn btn-outline btn-small" id="period-edit">แก้ไข</button></div>${estimateHTML(start, end)}</div>`;
+}
+function bindPeriod() {
+  // แสดงวันที่แบบไทยใต้ช่อง เพราะรูปแบบในช่องขึ้นกับภาษาของเบราว์เซอร์
+  $('#period-form')?.addEventListener('input', e => { const out = $(`[data-for="${e.target.id}"]`); if (out) out.textContent = formatDate(e.target.value); });
+  $('#period-edit')?.addEventListener('click', () => { editingPeriod = true; renderView(); });
+  $('#period-cancel')?.addEventListener('click', () => { editingPeriod = false; renderView(); });
+  $('#period-form')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const start = $('#intern-start').value, end = $('#intern-end').value;
+    if (end < start) return toast('วันที่สิ้นสุดต้องไม่ก่อนวันที่เริ่มฝึกงาน');
+    const btn = e.target.querySelector('[type=submit]');
+    btn.disabled = true;
+    try {
+      const { error } = await db.auth.updateUser({ data: { intern_start: start, intern_end: end } });
+      if (error) throw error;
+      state.intern = { userId: currentUser().id, start, end };
+      editingPeriod = false; toast('บันทึกช่วงฝึกงานแล้ว'); renderView();
+    } catch (err) { console.error(err); toast('บันทึกช่วงฝึกงานไม่สำเร็จ'); btn.disabled = false; }
+  });
+}
+
 function bindView() {
+  bindPeriod();
   bindLogTools();
   $$('[data-export-summary]').forEach(b => b.addEventListener('click', exportSummary));
   bindCalendar();
